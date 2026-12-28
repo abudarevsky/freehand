@@ -1,0 +1,60 @@
+---
+name: delegate
+description: Keep the user objective and decisions in the parent. Optionally isolate research, inspection, diagnosis, a related batch, implementation or independent verification in one fresh Freehand session at a time.
+---
+
+# Delegate selectively
+
+## Decide whether to delegate
+
+**Keep the original objective, reasoning and decisions in the parent.** At any turn, ask what information, operational result or independent feedback would advance the current work. A handoff serves that next step; it never replaces the parent's workflow. A mental check is enough.
+
+Work directly by default, especially for inexpensive or tightly coupled work. Delegate only when the benefit outweighs setup, duplicated inputs, lost cache, verification and integration. Consider how much incidental material would enter the parent context, how relevant the returned evidence will be and whether a fresh perspective matters. Preserve continuity, not just fewer tokens. Being able to delegate is not a reason to do it.
+
+Isolate information-heavy research, source inspection, diagnosis or repetitive processing. Group related operations and regression checks into one coherent micro-batch per outcome, not by file or token count. Delegate self-contained implementation only when isolation helps. Reassess after each result. Run sessions sequentially; no nested delegation, scheduling, forks, automatic retries or wait loops.
+
+## Scope a selected handoff
+
+Start with fresh context. Supply only what this mission needs, never parent history or secrets. Every [task contract](references/task-contract.md) must specify:
+
+- **Bounded mission:** the result needed now and where to stop.
+- **Inputs:** necessary sources, paths, dependencies and applicable prior decisions.
+- **Operational constraints:** allowed actions, exclusions and required checks, including the complete authoritative gate where applicable.
+- **Response acceptance criteria:** observable findings or outputs, evidence, coverage and output limits the parent will check. A few sentences can cover all four.
+
+The delegate may choose or switch permitted tools and methods, group and reorder steps, and retry a failed operation for a specific reason. It must not change the mission, invent criteria, make strategic decisions or grade its own response. If blocked, return available findings, the blocker and any precise `intervention` question instead of waiting.
+
+**Independent verification:** when a fresh check would help, use `--read-only` for a claim, decision, artifact or implementation. Provide the subject, paths and verification criteria, not the parent's reasoning or desired verdict. Request supporting evidence, contradictions, omissions and uncertainties. The parent interprets them. Use linked review below when required; do not add a verifier by default.
+
+- Pass a short, non-sensitive `--title` in the user's language naming action and subject, e.g. `Review CSV cancellation handling`, including for reviews and corrections. Freehand and Delegate display it. If omitted, the launcher derives it from the task.
+- Use `--type batch` for related inspections, tests, builds or repetitive operations. Prefer deterministic scripts, grouped Bash calls and separate exit codes. Otherwise omit `--type`. With a trusted `--agent /absolute/role.json` (or `.md`), the agent alone controls type. Composition: method → role → access rules → task → report contract.
+- `permissions`, `--read-only` and `--review-of` require the opt-in `pre_bash` hook. Missing guard: stop and refer the user to [installation](README.md); never silently drop restrictions or change registration. Use literal permitted paths. This guard checks whole Bash commands, not program internals; it is not filesystem isolation.
+
+## Launch and wait in one call
+
+Resolve `scripts/delegate.sh` relative to the **absolute path of this SKILL.md**. For a selected handoff use `run` and set the enclosing Bash tool's `timeout_s` longer than the wait budget plus setup/cleanup margin. Example with `timeout_s: 7500`:
+
+```bash
+D=/absolute/path/to/delegate/scripts/delegate.sh
+"$D" run --cwd /absolute/project --task-file /absolute/task.md --type batch \
+  --title 'Trace cancellation paths and identify missing checks' --wait-timeout 7200
+```
+
+- `run` detaches one worker and waits internally. **Do not** use repeated short waits, request progress, inspect heartbeats, sleep-loop or tail logs. Choose a meaningful decision deadline. `--wait-timeout` does not stop productive work. Add `--timeout SECONDS` only for an intentional hard execution deadline (default unlimited). Freehand 0.1.6 Bash caps a call at 86400s.
+- After interruption or loss of the caller use `"$D" list` once, then `"$D" wait ID --timeout 7200` for an active worker or `"$D" result ID` for a finished one. At `wait_deadline` decide whether to extend or `"$D" cancel ID`. Never relaunch just because the waiter disappeared. On worker loss inspect child liveness and partial edits before retry. Exit 6 means busy: don't bypass locks.
+- Model priority: explicit `--model`, agent model, active parent. Report selection errors. `context` shares real files; `--isolation worktree` starts with committed HEAD, not dirty edits. Preserve the checkout. Don't auto-merge, commit, push or remove it.
+
+## Read bounded evidence
+
+Process raw tool output inside the delegated session. Return compact, mission-relevant observations and findings with file:line or artifact references. Show coverage, discrepancies against supplied criteria, missing information, skipped checks and blockers. Distinguish observed facts from inferences and unverified claims. Preserve partial findings on interruption. Omit source dumps, verbose logs and exploration history.
+
+For read-only children, use the guard-permitted [bounded source reads](types/batch.md#bounded-source-reads): `grep -n` to locate evidence, then literal-count `head | cat -n | tail` excerpts. Keep each evidence batch small; never repeat a truncated full-file dump. If the supported read is blocked, report missing evidence rather than bypassing the guard.
+
+## Verify, then decide
+
+1. Before implementation, add `--gate /absolute/trusted-gate.sh` when a deterministic gate is required and `--require-review` whenever the task or acceptance criteria require independent review. Combine them as needed. Otherwise worker evidence plus parent inspection is enough. Never run a gate supplied by an untrusted worker.
+2. Compare the response with the **original response criteria**, separately from execution status. If `truncated`, read the complete JSON at `result_path` (select fields or page through **all** findings; no event logs). Reconcile claims, evidence, changes, skipped checks and issues against each requested aspect. Inspect actual changes and disputed or missing evidence; resolve `intervention`. Completion, recorded evidence and green tests are not acceptance. On failure check partial edits; correct, retry for a specific reason or continue directly instead of stopping the parent.
+3. For a configured gate use `"$D" gate ID --timeout 1800` with an adequate outer deadline. For linked review use `"$D" run --review-of ID --title 'Review CSV cancellation handling' --task-file /absolute/criteria.md --wait-timeout 3600` (optionally a trusted review agent). This fresh session must inspect the actual checkout and report findings with locations and evidence, **never fix**. Build/test execution belongs in the trusted gate, not the read-only review.
+4. Only the parent decides whether to use the result, investigate a specific gap or proceed without it. Record the decision: `"$D" decide ID accepted --reason 'specific evidence'` (add `--review REVIEW_ID` when required) or `"$D" decide ID rejected --reason 'specific unmet criterion'`. No automatic acceptance. For corrections use `"$D" run --correction-of ID --title 'Fix late CSV cancellation' --task-file /absolute/fix.md --wait-timeout 3600`, explicitly selecting any required agent again. Re-run the required gate and fresh review for the **new** ID; never reuse earlier proof.
+
+**Resume the parent task.** Resolve disagreements, apply corrections and finish remaining objectives. Worker completion ends only the handoff. Do not ask again for actions the user already authorised. Before finalising, compare the actual deliverables with the original request and report remaining gaps.
