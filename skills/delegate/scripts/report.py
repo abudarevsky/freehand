@@ -47,6 +47,20 @@ observations concern the subject, not the quality of your response.
 '''
 
 
+ANSWER = '''
+---
+Another session forked you to get the answer to the request above. It sees only your final reply.
+- Do the intermediate work here: run what is needed, retry what fails for a reason, stop when you can answer.
+- Collect, do not update. Leave project files unchanged unless the request explicitly asks for a change; put
+  scripts and generated files in a temporary directory. Do not commit, push or start other sessions.
+- Reply with the answer in the form requested: complete, but without logs or an account of your steps.
+  Include what makes it reliable, such as exact values, file:line, or a command and its exit code.
+- Say plainly what you could not find, check or finish, and what is an inference. If blocked, return what
+  you have and what is missing. Never print credentials.
+'''
+ANSWER_CHARS = 20000
+
+
 def git(cwd, *args, timeout=None):
     return sp.run([tools.find('git') or 'git', '--no-optional-locks', '-C', cwd, *args], check=True,
                   stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=timeout).stdout
@@ -295,7 +309,8 @@ def assemble(out, state, rc, stop=None, files=None, error=None, home=None, redac
     # Timeouts, crashes and empty results can still leave a useful last message.
     recovered = '' if text(summary) else last_reply(home, sid, redact)
     summary = summary if text(summary) else recovered
-    rep, form, notes = parse_report(summary)
+    answer = bool(state.get('answer'))  # any reply is the answer, even JSON; nothing to parse
+    rep, form, notes = ({}, 'answer', []) if answer else parse_report(summary)
     if recovered:
         notes.append('Reply taken from the session journal; it may not be the intended final report.')
     if stray:
@@ -306,6 +321,8 @@ def assemble(out, state, rc, stop=None, files=None, error=None, home=None, redac
         problem = selection.verify(execution, home, sid, event.get('model'))
     if execution and not stop and rc and not sid:
         problem = 'Freehand failed to initialize the selected provider/model; check effort and run.log.'
+    if answer and not text(summary) and not (problem or stop):
+        problem = 'The session ended without an answer.'
     ok = not (problem or error) and rc == 0 and status == 'done'
     usage = event.get('usage')
     usage = usage if isinstance(usage, dict) else {}
@@ -355,6 +372,9 @@ def assemble(out, state, rc, stop=None, files=None, error=None, home=None, redac
         'task_path': str(out / 'task.md'), 'result_path': str(out / 'result.json'),
         'truncated': False,
     }
+    if answer:
+        result['answer'] = True
+        (out / 'answer.md').write_text(summary if text(summary) else '', encoding='utf-8')
     if notes:
         result['format_notes'] = notes
         if rep:  # the original wording always stays available next to repaired fields
@@ -400,8 +420,28 @@ def digest(result):
     return view
 
 
+def plain(result):
+    """The answer itself, then one status line. Say so whenever anything is cut, changed or wrong."""
+    answer = result.get('summary') or ''
+    folder = Path(result['result_path']).parent
+    notes = []
+    if len(answer) > ANSWER_CHARS:
+        notes.append(f"Answer cut at {ANSWER_CHARS} of {len(answer)} characters; all of it: {folder / 'answer.md'}")
+        answer = answer[:ANSWER_CHARS]
+    if result['status'] != 'completed':
+        notes.append('NOT COMPLETED. Anything above may be partial; details: ' + result['stderr_path'])
+    notes += [issue for issue in result.get('unresolved_issues', []) if issue != answer]
+    files = result.get('modified_files', [])
+    if files:
+        more = f' and {len(files) - 20} more' if len(files) > 20 else ''
+        notes.append('Files changed during this run: ' + ', '.join(files[:20]) + more)
+    return '\n'.join([answer.rstrip(), '', f"[{result['task_id']} {result['status']}, {result['duration_seconds']}s]", *notes])
+
+
 def render(result):
     """Bound only CLI output. Registry readers and decisions always use the full report."""
+    if isinstance(result, dict) and result.get('answer') and 'result_path' in result:
+        return plain(result)
     if isinstance(result, dict) and isinstance(result.get('assertions'), dict):
         result = digest(result)
     elif isinstance(result, dict) and 'acceptance' in (result.get('verification_policy') or {}):

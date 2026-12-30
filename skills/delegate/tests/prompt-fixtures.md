@@ -1,6 +1,6 @@
 # Prompt checks (no provider needed)
 
-Read each prompt with `SKILL.md` and the appended `scripts/report.py` contract.
+For the tracked `run` workflow, read each prompt with `README.md` and the appended `scripts/report.py` contract.
 Walk through the expected handoff or compare an existing reply against each
 check. Pass only if every check holds. These are behavior examples, not proof
 of model compliance; `results.py` tests the transport separately.

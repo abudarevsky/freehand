@@ -5,8 +5,8 @@ description: Use when several independent read-only tasks with the same proven c
 
 # Pilot, then fan out
 
-Sequential [delegate](../delegate/SKILL.md) is the default, and its rules on task
-contracts, evidence, review and parent decisions apply here unchanged. Running
+Sequential [delegate](../delegate/SKILL.md) is the default. Fan-out uses its tracked
+`run` with a [task contract](../delegate/references/task-contract.md). Running
 workers in parallel only overlaps their running time: the parent still reviews
 reports one by one.
 

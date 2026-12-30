@@ -1,7 +1,7 @@
 # Task specification contract
 
-After the [parent selects a handoff](../SKILL.md#decide-whether-to-delegate),
-write **all four parts** below for a fresh session. Use a few sentences in
+For a tracked `run`, write **all four parts** below for a fresh session. A plain
+`ask` needs only a clear request. Use a few sentences in
 `--task` or a longer `--task-file` as needed. No separate plan is required.
 Freehand supplies its own instructions, skills and trusted project context.
 Never forward secrets, credentials or conversation history: the task is saved

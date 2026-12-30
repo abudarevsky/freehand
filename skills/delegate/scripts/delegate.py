@@ -1,4 +1,4 @@
-"""Freehand tasks. Commands: run, start, fan-out, list, status, wait, cancel, result, gate, decide, check-access."""
+"""Freehand tasks. Commands: ask, run, start, fan-out, list, status, wait, cancel, result, gate, decide, check-access."""
 import argparse
 import os
 import re
@@ -23,7 +23,7 @@ import tools
 
 
 def parse(argv):
-    commands = ('start', 'run', 'list', 'status', 'wait', 'cancel', 'result', 'gate', 'decide', 'check-access')
+    commands = ('ask', 'start', 'run', 'list', 'status', 'wait', 'cancel', 'result', 'gate', 'decide', 'check-access')
     cmd = argv[0] if argv and argv[0] in commands else 'foreground'
     if cmd != 'foreground':
         argv = argv[1:]
@@ -31,7 +31,7 @@ def parse(argv):
                                 epilog='Policy query: delegate.sh check-access TASK_ID RELATIVE_FILE... [--output-dir DIR]')
     p.add_argument('--output-dir', type=Path, default=Path(tempfile.gettempdir()) / 'freehand-delegate')
     p.set_defaults(cmd=cmd)
-    if cmd not in ('foreground', 'start', 'run'):
+    if cmd not in ('foreground', 'start', 'run', 'ask'):
         if cmd == 'list':
             p.add_argument('--limit', type=int, default=20)
         else:
@@ -49,7 +49,7 @@ def parse(argv):
         if not 1 <= getattr(args, 'limit', 1) <= 100 or getattr(args, 'timeout', 1) <= 0:
             p.error('expected a positive deadline or list limit (1–100)')
         return args
-    if cmd == 'run':
+    if cmd in ('run', 'ask'):
         p.add_argument('--wait-timeout', type=int, default=registry.WAIT_LIMIT)
     follow = p.add_mutually_exclusive_group()
     follow.add_argument('--review-of', metavar='ID', help='guarded read-only review of the actual checkout')
@@ -62,6 +62,8 @@ def parse(argv):
     p.add_argument('--parallel-pilot', metavar='ID', help=argparse.SUPPRESS)  # set by fan-out
     p.add_argument('--gate', type=Path, help='trusted parent-run Bash gate file to pin before execution')
     src = p.add_mutually_exclusive_group()
+    if cmd == 'ask':
+        src.add_argument('request', nargs='?', help='what to find out; omit it to read standard input')
     src.add_argument('--task')
     src.add_argument('--task-file', type=Path)
     p.add_argument('--cwd', type=Path, default=Path.cwd())
@@ -78,6 +80,16 @@ def parse(argv):
     p.add_argument('--env', action='append', default=[], metavar='KEY=VALUE')
     p.add_argument('--env-file', type=Path, action='append', default=[])
     args = p.parse_args(argv)
+    if cmd == 'ask':
+        if (args.review_of or args.asserting or args.correction_of or args.require_review or args.acceptance
+                or args.gate or args.isolation != 'context'):
+            p.error('ask only returns an answer; use run for tracked implementation work')
+        args.task = args.request if args.task is None else args.task
+        if args.task is None and args.task_file is None:
+            args.task = '' if sys.stdin.isatty() else sys.stdin.read()
+            args.piped = ['--task=' + args.task]  # the detached worker has no standard input
+        if args.task is not None and not args.task.strip():
+            p.error('empty request')
     if args.asserting:
         if args.read_only:
             p.error('assertion sessions build and run the work; use --review-of for a read-only review')
@@ -219,8 +231,8 @@ def run(a, parent, cwd, root, policy, ready):
     if 'policy' in agent:
         hook.bind(env, agent['policy'], root, out, read_only=a.read_only)
     prompt = agents.compose(task, agent, kind, root, a.read_only, title)
-    (out / 'task.md').write_text(prompt + '\n' + report.CONTRACT, encoding='utf-8')
-    state = dict(task_id=task_id, cwd=str(cwd), timeout=a.timeout, started_epoch=int(time.time()),
+    (out / 'task.md').write_text(prompt + '\n' + (report.ANSWER if a.cmd == 'ask' else report.CONTRACT), encoding='utf-8')
+    state = dict(answer=a.cmd == 'ask', task_id=task_id, cwd=str(cwd), timeout=a.timeout, started_epoch=int(time.time()),
                  isolation=a.isolation, parent_session=Path(parent).name if parent else None, title=title,
                  parent_path=str(Path(parent).resolve()) if parent else None, verification_policy=policy,
                  review_of=a.review_of, correction_of=a.correction_of,
@@ -309,11 +321,38 @@ def code(result):
             7 if result.get('event') == 'wait_deadline' else 1)
 
 
-def main(a, ready=None):
+def ask(argv, seconds):
+    """One question, one answer. Queue behind other work instead of failing; never lose a started session."""
+    deadline = time.monotonic() + seconds
+    waiting = False
+    while True:
+        try:
+            started = worker.launch(argv, True, None)
+            break
+        except session.Busy:
+            if time.monotonic() >= deadline:
+                raise
+            if not waiting:
+                print('delegate: waiting for earlier delegated work to finish', file=sys.stderr, flush=True)
+            waiting = True
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
+    task_id = started['task_id']
+    print(f'delegate: {task_id} started; if this call is interrupted, run: wait {task_id}', file=sys.stderr, flush=True)
+    result = registry.wait(registry.lookup(task_id), max(0, deadline - time.monotonic()))
+    if result['execution_status'] not in registry.TERMINAL:
+        print(f'[{task_id} still running; continue with: wait {task_id}]')
+    else:
+        print(report.render(result))
+    return code(result)
+
+
+def main(a, ready=None, argv=None):
     os.umask(0o077)
     if os.getenv('FREEHAND_DELEGATE_DEPTH', '0') != '0' or os.getenv('FREEHAND_DELEGATE_TASK_ID'):
         print('delegate: refusing nested delegation', file=sys.stderr)
         return 3
+    if not ready and a.cmd == 'ask':
+        return ask([*argv, *getattr(a, 'piped', [])], a.wait_timeout)
     if not ready and a.cmd in ('start', 'run'):
         result = worker.launch(sys.argv[1:], a.cmd == 'start', getattr(a, 'wait_timeout', None))
         print(report.render(result))
@@ -321,7 +360,7 @@ def main(a, ready=None):
     parent = os.environ.pop('FREEHAND_SESSION', None)
     for var in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'):
         os.environ.pop(var, None)
-    if a.cmd not in ('foreground', 'start', 'run'):
+    if a.cmd not in ('foreground', 'start', 'run', 'ask'):
         result, rc = manage(a, parent)
         print(report.render(result))
         return rc
@@ -369,7 +408,7 @@ def main(a, ready=None):
 if __name__ == '__main__':
     try:
         argv = sys.argv[1:]
-        sys.exit(fanout.main(argv[1:]) if argv[:1] == ['fan-out'] else main(parse(argv)))
+        sys.exit(fanout.main(argv[1:]) if argv[:1] == ['fan-out'] else main(parse(argv), argv=argv))
     except KeyboardInterrupt:
         sys.exit('delegate: interrupted; detached work may still be running. Use list before retrying.')
     except session.Busy as exc:

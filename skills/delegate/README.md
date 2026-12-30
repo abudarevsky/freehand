@@ -1,6 +1,18 @@
 # Freehand `delegate`
 
-One outcome per fresh Freehand session. `run` starts one detached worker and waits for an actionable event in the same call. Freehand handles reasoning and tools; this skill manages the task record, deadlines, guard, evidence and explicit **parent** decision. No scheduler, parallel session orchestration, forks, automatic retries or model-driven waiting.
+Fork a fresh Freehand session when that shortens the path to the goal. It does the intermediate work and returns only the answer; the parent keeps the plan, the decisions and normally the edits.
+
+```bash
+"$D" ask --cwd /path/to/project 'Which tests fail, and what is the first error of each?'
+"$D" ask --cwd /path/to/project < request.md      # longer requests
+```
+
+- The reply is printed exactly as written, followed by a status line, any problem and the files that changed. Answers over 20,000 characters are cut with a notice; the full text is in `answer.md`.
+- Exit codes: 0 answered, 1 failed or no answer, 4 timed out, 5 cancelled, 7 still running after `--wait-timeout`.
+- Work is detached. An interrupted call loses nothing: `list`, then `wait ID`. A second `ask` queues behind the first.
+- Forks are told to collect, not update. This is an instruction, not a sandbox: changes to tracked or non-ignored files are reported afterwards. Use `--read-only` for the enforced guard.
+
+The rest of this file covers installation and the **optional** tracked workflow (`run`, `decide`, `--acceptance`, `--gate`, reviews) for handing over implementation. Nothing requires it for ordinary questions.
 
 Independent read-only tasks can optionally run a few at a time through the companion [delegate-parallel](../delegate-parallel/SKILL.md) skill. It is off unless the user declares capacity, and needs an accepted pilot.
 
@@ -38,13 +50,7 @@ The default target is `${FREEHAND_HOME:-$HOME/.freehand}/skills/delegate`. Check
 - Bash is convenient, not required by the Python launcher. Without Bash, run `python3 -EsB install.py --check` and `python3 -EsB install.py` (Windows: `py -3 ...`). Invoke `scripts/delegate.py` with the Python printed at installation. Freehand itself may require Bash for tools. Git is optional except for path policies, worktrees and observed-change checks.
 - **No Ruby required.** Parsing JSON agents and policies uses only the Python standard library. Policy enforcement additionally needs Git and the Bash hook below. Markdown agents and YAML policies need PyYAML. `--with-yaml` checks for it first; if missing, it uses `uv` or the selected Python's `pip` to install a PyYAML 6 wheel under this skill's `scripts/.runtime/packages`, not into Freehand. This opt-in step can contact the package index. With a populated uv cache, `UV_OFFLINE=1 ./install.sh --with-yaml` works offline. Without a package installer, use JSON or select a Python already providing PyYAML.
 
-## When to delegate
-
-[Decide in the parent](SKILL.md#decide-whether-to-delegate) at the point where a specific result would advance the current work. The parent keeps the original objective, reasoning, strategy, integration and acceptance. Work directly unless isolation or independent feedback justifies the cost of setup, duplicated inputs, lost cache, verification and integration. Favor relevant context and continuity over token savings alone.
-
-Use a fresh session to isolate information-heavy research, source searches, diagnosis, repetitive processing or independent checks. Delegate self-contained implementation only when isolation helps. Group related operations for one outcome. After each response, choose whether to use the evidence, investigate a gap or continue without it. Do not schedule an alternative workflow.
-
-## One outcome, one wait
+## Tracked tasks (optional)
 
 Every [task contract](references/task-contract.md) needs a bounded mission, necessary inputs, operational constraints and explicit **response acceptance criteria**. Specify observable findings, evidence, coverage and output limits as applicable. A few sentences suffice. Supply only necessary context, never the parent's reasoning history. The worker may select and switch permitted methods, group and reorder steps and retry for a specific reason. It cannot change the mission or criteria, decide strategy or grade its response. If blocked, it returns partial findings and the blocker.
 
@@ -87,7 +93,7 @@ Freehand 0.1.6 `runtime/agent.py:tool_bash` allows 1–86400 seconds per invocat
 
 A successful exit, model verification, a passing gate or review evidence never accepts work. Compare the response against the original criteria. Inspect actual changes, unresolved issues, skipped cases and `truncated` before deciding. Choose verification requirements **before launch**; the harness does not infer them from prose. If criteria require independent review, always pass `--require-review`. Otherwise default to worker evidence plus parent inspection, or select `--gate` alone. Default acceptance requires structured evidence, not a worker grade. Gate or review evidence can independently verify work. Only the originating parent can issue decisions; nested delegates are refused. This is a cooperative protocol, **not** an authorization boundary against another process with the same filesystem privileges. Standalone launches share a standalone parent identity.
 
-**Default for implementation work:** the parent writes criteria, another session proves them, and the parent reads a short digest.
+**To prove implementation work:** the parent writes criteria, another session proves them, and the parent reads a short digest.
 
 ```bash
 printf '%s\n' 'C1: Export contains every filtered row, not only the visible page.' \

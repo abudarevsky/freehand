@@ -211,6 +211,56 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.decide(next_id, '--review', check['task_id'])['acceptance_status'], 'accepted')
         self.assertEqual(self.call('result', id)['acceptance_status'], 'rejected')
 
+    def ask(self, *args, rc=0, reply=None, stdin=None):
+        env = dict(self.env, **({'MOCK_REPLY': reply} if reply is not None else {}))
+        r = sp.run([D, 'ask', '--freehand-bin', MOCK, '--cwd', self.repo, '--output-dir', self.root / 'out', *args], env=env, input=stdin or '',
+                   text=True, capture_output=True, timeout=60)
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        return r
+
+    def test_ask_returns_the_answer_itself(self):
+        r = self.ask('How many failures?', reply='Three failures:\n- a.py:4')
+        self.assertTrue(r.stdout.startswith('Three failures:\n- a.py:4\n\n[delegate-'), r.stdout)
+        self.assertNotIn('changed', r.stdout)
+        id = r.stderr.split()[1]
+        # The same answer stays available, and a request can come from standard input.
+        again = sp.run([D, 'result', id], env=self.env, text=True, capture_output=True)
+        self.assertEqual(again.stdout, r.stdout)
+        body = '- first line may look like an option\nsecond line'
+        r = self.ask(reply='ok', stdin=body)
+        full = json.loads((self.root / 'out' / r.stderr.split()[1] / 'result.json').read_text())
+        self.assertIn(body, Path(full['task_path']).read_text())
+        self.assertIn('Collect, do not update', Path(full['task_path']).read_text())
+        self.assertNotIn('delegate-result', Path(full['task_path']).read_text())
+        # Whatever the reply looks like, it is the answer.
+        for reply in ('{"summary": 5, "x": [1]}', '```delegate-result\n{broken', 'ünïcode "quoted" ``` text'):
+            self.assertTrue(self.ask('q', reply=reply).stdout.startswith(reply))
+
+    def test_ask_reports_problems_plainly(self):
+        r = self.ask('MOCK_EDIT')
+        self.assertIn('Files changed during this run: file.txt', r.stdout)
+        r = self.ask('q', reply='x' * 25000)
+        self.assertIn('Answer cut at 20000 of 25000', r.stdout)
+        self.assertEqual(Path(r.stdout.rsplit('all of it: ', 1)[1].splitlines()[0]).read_text(), 'x' * 25000)
+        self.assertIn('NOT COMPLETED', self.ask('MOCK_FAIL', rc=1).stdout)
+        self.assertIn('NOT COMPLETED', self.ask('MOCK_NO_RESULT', rc=1).stdout)
+        self.assertIn('without an answer', self.ask('q', reply=' ', rc=1).stdout)
+        self.assertIn('empty request', self.ask(rc=2).stderr)
+        self.assertIn('use run', self.ask('q', '--require-review', rc=2).stderr)
+
+    def test_ask_waits_its_turn_and_survives_a_deadline(self):
+        r = self.ask('MOCK_SLEEP', '--wait-timeout', '3', rc=7)
+        id = r.stderr.split()[1]
+        self.assertIn('wait ' + id, r.stdout)
+        queued = sp.Popen([D, 'ask', '--freehand-bin', MOCK, '--cwd', self.repo, 'next'],
+                          env=dict(self.env, MOCK_REPLY='second'), text=True, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE)
+        self.assertIn('waiting for earlier', queued.stderr.readline())
+        stopped = sp.run([D, 'cancel', id], env=self.env, text=True, capture_output=True, timeout=60)
+        self.assertIn(id + ' cancelled', stopped.stdout)
+        out, err = queued.communicate(timeout=60)
+        self.assertEqual(queued.returncode, 0, err)
+        self.assertTrue(out.startswith('second'))
+
     def prove(self, id, findings, *args, rc=0, **extra):
         body = dict(summary='Checked', findings=findings, **extra)
         with patch.dict(self.env, MOCK_REPLY='```delegate-result\n' + json.dumps(body) + '\n```'):
