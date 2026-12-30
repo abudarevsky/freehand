@@ -12,7 +12,6 @@ if sys.version_info < (3, 9):
     sys.exit('delegate: Python 3.9+ required')
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'scripts'))
-import fanout
 import hook
 import registry
 import tools
@@ -62,7 +61,7 @@ def detect():
             paths[name] = binary
         print(f'{name}: {paths.get(name, "unavailable (optional)")}')
     if 'git' not in paths:
-        print('No Git: policies, worktrees and change audits unavailable.')
+        print('No Git: path policies and change detection unavailable.')
     if 'bash' not in paths:
         print('Use the Python entry point directly. Freehand may need Bash for shell tools.')
     return paths
@@ -113,24 +112,12 @@ def print_formats(paths, target):
     print('Agents: JSON' + (', Markdown/YAML' if yaml else ' only (use --with-yaml for Markdown/YAML)'))
 
 
-def install_parallel(target):
-    """The companion skill is instructions only; it runs the scripts of its sibling."""
-    source = ROOT.with_name('delegate-parallel')
-    dest = target.with_name('delegate-parallel')
-    if source.resolve() == dest.resolve():
-        return
-    if target.name != 'delegate' or not source.is_dir() or dest.exists() or dest.is_symlink():
-        print('delegate-parallel: not installed (needs a sibling source and a free "delegate" sibling)')
-        return
-    shutil.copytree(source, dest)
-
-
 def retire(target):
     """Move the installed skills out of the skills directory; nothing is deleted."""
     tasks = registry.home() / 'tasks'
     for entry in tasks.glob('delegate-*') if tasks.is_dir() else ():
         try:
-            state = registry.current(registry.lookup(entry.name))['execution_status']
+            state = registry.current(registry.lookup(entry.name))['status']
         except (OSError, ValueError, KeyError):
             continue  # pruned or unreadable records are not running
         if state not in registry.TERMINAL:
@@ -138,6 +125,7 @@ def retire(target):
     backup = registry.home() / 'backups' / f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     backup.mkdir(parents=True, mode=0o700)
     moved = []
+    # Earlier versions also installed delegate-parallel, which needs scripts that no longer exist.
     names = [target] + ([target.with_name('delegate-parallel')] if target.name == 'delegate' else [])
     for old in names:
         if old.exists():
@@ -148,7 +136,7 @@ def retire(target):
 
 
 def guard(target, python, wanted):
-    """Register the pre_bash hook that read-only, reviewed and policy-bound tasks require."""
+    """Register the pre_bash hook that read-only and policy-bound requests require."""
     script = target / 'scripts/hook.py'
     if wanted:
         done = sp.run([python, '-EsB', str(script), 'install'])
@@ -157,7 +145,7 @@ def guard(target, python, wanted):
         print('WARNING: the skill is installed, but its guard is NOT.', file=sys.stderr)
     else:
         print('WARNING: guard hook not registered.', file=sys.stderr)
-    print('--read-only, --review-of, permissions and delegate-parallel will refuse to run.\n'
+    print('--read-only and agent permissions will refuse to run.\n'
           f'Register it with: "{target}/scripts/python.sh" "{script}" install', file=sys.stderr)
     return not wanted
 
@@ -176,7 +164,7 @@ def save_limit(workers):
     path = registry.home() / 'parallel.json'
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     registry.atomic(path, {'max_parallel': workers})
-    print(f'Parallel workers: {workers}, saved in {path}')
+    print(f'Parallel read-only requests: {workers}, saved in {path}')
 
 
 def main():
@@ -189,8 +177,8 @@ def main():
     parser.add_argument('--upgrade', action='store_true', help='replace an installed copy, keeping a backup')
     parser.add_argument('--no-hook', action='store_true', help='do not register the pre_bash guard in Freehand settings')
     args = parser.parse_args()
-    requested = os.getenv(fanout.VARIABLE)
-    workers = fanout.declared(requested) if requested else None  # reject before installing
+    requested = os.getenv(registry.VARIABLE)
+    workers = registry.declared(requested) if requested else None  # reject before installing
     paths = detect()
     home = args.project / '.freehand' if args.project else Path(os.getenv('FREEHAND_HOME') or Path.home() / '.freehand')
     target = (args.dest or home / 'skills/delegate').absolute()
@@ -210,8 +198,7 @@ def main():
             staged.mkdir()
             for name in ('SKILL.md', 'README.md', 'install.py', 'install.sh'):
                 shutil.copy2(ROOT / name, staged / name)
-            for name in ('scripts', 'types', 'references'):
-                shutil.copytree(ROOT / name, staged / name, ignore=shutil.ignore_patterns('.runtime', '__pycache__'))
+            shutil.copytree(ROOT / 'scripts', staged / 'scripts', ignore=shutil.ignore_patterns('.runtime', '__pycache__'))
             runtime = target / 'scripts/.runtime'
             configure(staged, paths, args.with_yaml or (runtime / 'packages').is_dir())
             for parser_copy in (runtime / 'parser', ROOT / 'scripts/.runtime/parser'):
@@ -225,7 +212,6 @@ def main():
                 for saved, old in moved:
                     shutil.move(str(saved), str(old))
                 raise
-    install_parallel(target)
     if workers:
         save_limit(workers)
     print_formats(paths, target)

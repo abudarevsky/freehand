@@ -42,15 +42,12 @@ class Installation(unittest.TestCase):
         self.env['PATH'] = os.pathsep.join((str(self.root), str(Path(sys.executable).parent), self.env['PATH']))
         self.install()
         self.env.pop('FREEHAND_BIN')  # the installed skill must use its recorded executable
+        self.env['MOCK_REPLY'] = 'Inspected'
         scripts = self.target / 'scripts'
         self.assertTrue((scripts / '.runtime/python').is_file())
-        agent = self.root / 'role.json'
-        agent.write_text('{"name":"inspect","type":"batch","prompt":"Inspect inputs."}')
-        result = sp.check_output([scripts / 'delegate.sh', '--agent', agent, '--model', 'test',
-                                  '--provider', 'openai-responses', '--task', 'Do checks.',
-                                  '--output-dir', self.root / 'out'], env=self.env, cwd=self.root, timeout=15)
-        self.assertEqual(json.loads(result)['execution']['type'], 'batch')
-        self.assertTrue((self.target / 'types/batch.md').is_file())
+        result = sp.check_output([scripts / 'delegate.sh', 'ask', '--model', 'test', '--provider', 'openai-responses',
+                                  '--output-dir', self.root / 'out', 'Do checks.'], env=self.env, cwd=self.root, timeout=15)
+        self.assertTrue(result.startswith(b'Inspected'))
 
     def test_no_overwrite(self):
         self.target.mkdir(parents=True)
@@ -73,13 +70,31 @@ class Installation(unittest.TestCase):
         self.install()
         (self.target / 'SKILL.md').write_text('custom')
         parallel = self.target.with_name('delegate-parallel')
+        parallel.mkdir()  # left by an earlier version
         (parallel / 'SKILL.md').write_text('old')
         self.install('--upgrade')
         backup, = (self.home / 'delegate/backups').iterdir()
         self.assertEqual((backup / 'delegate/SKILL.md').read_text(), 'custom')
+        self.assertEqual((backup / 'delegate-parallel/SKILL.md').read_text(), 'old')
         self.assertNotEqual((self.target / 'SKILL.md').read_text(), 'custom')
-        self.assertNotEqual((parallel / 'SKILL.md').read_text(), 'old')
-        self.assertEqual(sorted(p.name for p in self.target.parent.iterdir()), ['delegate', 'delegate-parallel'])
+        self.assertEqual([p.name for p in self.target.parent.iterdir()], ['delegate'])
+
+    def test_upgrade_waits_for_running_sessions_of_any_version(self):
+        self.install()
+        name = 'delegate-20260101-000000-' + '0' * 16
+        out = self.root / name
+        out.mkdir()
+        (self.home / 'delegate/tasks').mkdir(parents=True)
+        (self.home / 'delegate/tasks' / name).symlink_to(out)
+        (out / 'state.json').write_text('{"status": "running", "execution_status": "running"}')
+        locks = self.home / 'delegate/locks'
+        locks.mkdir()
+        import fcntl
+        import hashlib
+        with (locks / hashlib.sha256(('lifetime:' + name).encode()).hexdigest()).open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn('still running', self.install('--upgrade', success=False).stderr)
+        self.install('--upgrade')
 
     def test_missing_guard_is_announced(self):
         self.assertIn('not registered', self.install('--check').stdout)
@@ -96,7 +111,7 @@ class Installation(unittest.TestCase):
         self.assertIn('Guard hook: registered', self.install('--check').stdout)
         repo = self.root / 'repo'
         sp.run(['git', 'init', '-q', repo], check=True)
-        command = [self.target / 'scripts/delegate.sh', 'run', '--cwd', repo, '--task', 'Inspect', '--read-only',
+        command = [self.target / 'scripts/delegate.sh', 'ask', 'Inspect', '--cwd', repo, '--read-only',
                    '--model', 'test', '--provider', 'openai-responses',
                    '--output-dir', self.root / 'out']
         result = sp.run(command, env=self.env, capture_output=True, text=True, timeout=20)

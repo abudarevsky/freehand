@@ -91,11 +91,10 @@ class Policies(unittest.TestCase):
                   '(cd src && cat f); cat other', 'true && cat src/.env & echo ok; wait',
                   'cat src/a; { touch build/a; cat src/secrets/x; }', 'cat src/a || cat src/.env')
 
-    def test_native_and_documented_batch(self):
+    def test_native_and_exit_codes(self):
         self.allow('ctest --test-dir build -j 4 --output-on-failure; pytest -n auto tests; cmake --build build --parallel 2')
         self.deny('ctest --test-dir=src/secrets -j 2', 'make -C outside -j 2', 'pytest -n 2 tests/.env')
-        example = (ROOT / 'types/batch.md').read_text().split('```bash')[1].split('```')[0]
-        self.allow(example.replace('check_a', 'cat src/a', 1).replace('check_b', 'cat tests/b', 1))
+        self.allow('rc=0; ra=0\ncat src/a >build/a.log 2>&1 || { ra=$?; rc=1; }\nprintf \'a=%s\\n\' "$ra"\nexit "$rc"')
 
     def test_recursion_respects_rules(self):
         rules = {'exclude': ['**/.env*', 'secrets/']}
@@ -154,8 +153,8 @@ class Policies(unittest.TestCase):
         agent = agents.load(role)
         hook.bind(self.env, agent['policy'], self.root, self.base)
         rules.write_text('{}')
-        prompt = agents.compose('FINAL TASK', agent, 'batch', self.root, False, 'Check access')
-        labels = ['## Batch execution', 'AGENT ROLE', '## Project access policy', '**/.env*', 'FINAL TASK']
+        prompt = agents.compose('FINAL TASK', agent, self.root, False, 'Check access')
+        labels = ['AGENT ROLE', '## Project access policy', '**/.env*', 'FINAL TASK']
         offsets = [prompt.index(label) for label in labels]
         self.assertEqual(offsets, sorted(offsets))
         self.assertEqual(json.loads(Path(self.env[hook.POLICY]).read_text()), self.policy)
@@ -184,8 +183,8 @@ class Policies(unittest.TestCase):
                 check(command)
 
     def test_documented_bounded_source_read(self):
-        section = (ROOT / 'types/batch.md').read_text().split('## Bounded source reads', 1)[1]
-        command = section.split('```bash', 1)[1].split('```', 1)[0].strip()
+        prompt = agents.compose('TASK', {}, self.root, True, 'Title')
+        command = prompt[prompt.index('head -n'):].split('. No writes')[0].replace('src/a.py', 'src/example.cpp')
         source = self.root / 'src/example.cpp'
         source.write_text(''.join(f'line {n}\n' for n in range(1, 10001)))
         guard.validate(command, self.root, self.root, self.policy, read_only=True)

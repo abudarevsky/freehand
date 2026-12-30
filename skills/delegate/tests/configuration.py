@@ -4,7 +4,6 @@ import os
 import subprocess as sp
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -48,17 +47,20 @@ class Configuration(unittest.TestCase):
         (self.home / 'config.json').write_text('{"provider":"anthropic","model":"last-used"}')
 
     def call(self, *args, rc=0):
-        p = sp.run([ROOT / 'scripts/delegate.sh', *args, '--output-dir', self.root / 'out'],
-                   capture_output=True, text=True, env=self.env, timeout=20)
+        p = sp.run([ROOT / 'scripts/delegate.sh', *args], capture_output=True, text=True, env=self.env, timeout=60,
+                   stdin=sp.DEVNULL)
         self.assertEqual(p.returncode, rc, (p.stderr, p.stdout))
-        if rc in (2, 6):
-            self.assertNotIn('Traceback', p.stderr)
-            return p.stderr
-        return json.loads(p.stdout)
+        self.assertNotIn('Traceback', p.stderr)
+        return p
 
     def task(self, *opts, task='TASK BODY', rc=0):
-        return self.call('--freehand-bin', SOURCE / 'tests/mock/freehand-mock.sh',
-                         '--cwd', self.repo, '--task', task, *opts, rc=rc)
+        """Ask the mock. Return the stored record, or the message if nothing started."""
+        p = self.call('ask', '--freehand-bin', SOURCE / 'tests/mock/freehand-mock.sh', '--cwd', self.repo,
+                      '--output-dir', self.root / 'out', *opts, *([task] if task is not None else []), rc=rc)
+        if 'started' not in p.stderr:
+            return p.stderr
+        record = self.root / 'out' / p.stderr.split(' started;')[0].split()[-1] / 'result.json'
+        return dict(json.loads(record.read_text()), stdout=p.stdout) if record.is_file() else p
 
     def write_agent(self, **fields):
         data = dict(name='reviewer', prompt='ROLE TEXT')
@@ -71,7 +73,6 @@ class Configuration(unittest.TestCase):
         self.assertTrue(r['execution']['verified'])
         self.assertEqual(r['execution']['effort'], 'medium')
         self.assertIsNone(r['execution']['agent'])
-        self.assertIsNone(r['execution']['type'])
         self.assertTrue(Path(r['task_path']).read_text().startswith('TASK BODY\n\n---\n'))
 
     def test_no_fallback(self):
@@ -88,8 +89,7 @@ class Configuration(unittest.TestCase):
 
     def test_mismatch(self):
         r = self.task('--env', 'MOCK_SELECTED_MODEL=wrong', rc=1)
-        self.assertEqual(r['worker_claim'], 'unreported')
-        self.assertIn('model', r['unresolved_issues'][0])
+        self.assertIn('model', r['issues'][0])
         self.assertFalse(r['execution']['verified'])
 
     def test_session_titles(self):
@@ -99,8 +99,7 @@ class Configuration(unittest.TestCase):
 
         spec = self.repo / 'task.md'
         spec.write_text('# Task: Diagnose stalled imports\n\n## Objective\nInspect timeout paths.')
-        check(self.call('--freehand-bin', SOURCE / 'tests/mock/freehand-mock.sh', '--cwd', self.repo,
-                        '--task-file', spec, '--type', 'batch'), 'Diagnose stalled imports')
+        check(self.task('--task-file', spec, task=None), 'Diagnose stalled imports')
         check(self.task(task='# Delegated task\n## Objective\nTrace cancellation. Report findings.'),
               'Trace cancellation')
         check(self.task(task='## Mission\nTrace cancellation.\n## Inputs\nexport.py'), 'Trace cancellation')
@@ -118,14 +117,7 @@ class Configuration(unittest.TestCase):
         r = self.task('--agent', self.agent)
         self.assertEqual(r['execution']['agent'], 'reviewer')
         prompt = Path(r['task_path']).read_text()
-        self.assertNotIn('Batch execution', prompt)
         self.assertIn('ROLE TEXT\n\nTASK BODY', prompt)
-        r = self.task('--type', 'batch')
-        prompt = Path(r['task_path']).read_text()
-        self.assertNotIn('ROLE TEXT', prompt)
-        self.assertLess(prompt.index('## Batch execution'), prompt.rindex('TASK BODY'))
-        self.task('--type', 'batch', '--agent', self.agent, rc=2)
-        self.task('--type', 'unknown', rc=2)
 
     def test_agent_and_override(self):
         self.write_agent(description='testing', type='batch',
@@ -134,10 +126,8 @@ class Configuration(unittest.TestCase):
         r = self.task('--agent', self.agent)
         meta = r['execution']
         self.assertEqual((meta['model'], meta['provider'], meta['effort']), ('agent-model', 'anthropic', 'low'))
-        self.assertEqual((meta['agent_path'], meta['type']), (str(self.agent), 'batch'))
         prompt = Path(r['task_path']).read_text()
         self.assertNotIn('agent-model', prompt)
-        self.assertLess(prompt.index('## Batch execution'), prompt.index('ROLE TEXT'))
         self.assertLess(prompt.index('ROLE TEXT'), prompt.rindex('TASK BODY'))
         r = self.task('--agent', self.agent, '--model', 'explicit', '--provider', 'openai-responses', '--effort', 'high')
         meta = r['execution']
@@ -172,7 +162,7 @@ class Configuration(unittest.TestCase):
         for agent in (path, self.agent):
             data = agents.load(agent)
             self.assertEqual(data['model']['name'], 'chosen')
-            prompts.append(agents.compose('test', data, data['type'], self.repo, False, 'Check agent'))
+            prompts.append(agents.compose('test', data, self.repo, False, 'Check agent'))
         self.assertEqual(*prompts)
         for field in ('name: duplicate', 'type: recursive', '<<: {type: batch}', 'model: []',
                       'description: [x]', 'model: {provider: anthropic}', 'model: !unsafe {}', 'model: *bad'):
@@ -211,7 +201,7 @@ class Configuration(unittest.TestCase):
         self.write_agent(permissions='rules.json')
         self.policy.write_text('{"include":["**"],"exclude":["new dir/**"]}')
         r = self.task('--agent', self.agent, task='MOCK_EDIT', rc=1)
-        self.assertIn('outside agent path policy', r['unresolved_issues'][0])
+        self.assertIn('outside agent path policy', r['issues'][0])
         self.assertTrue((self.repo / 'new dir/one.txt').exists())  # audit, not a sandbox
         self.assertEqual(r['execution']['policy'], 'pre_bash')
         prompt = Path(r['task_path']).read_text()
@@ -221,41 +211,14 @@ class Configuration(unittest.TestCase):
         (self.repo / 'link').symlink_to('new dir/one.txt')
         (self.repo / 'external').symlink_to(self.policy)
         access = self.call('check-access', r['task_id'], 'link', 'file.txt', 'new dir/one.txt', 'external', rc=1)
-        self.assertEqual(access, {'link': False, 'file.txt': True, 'new dir/one.txt': False, 'external': False})
+        self.assertEqual(access.stdout.splitlines(), ['denied link', 'allowed file.txt', 'denied new dir/one.txt', 'denied external'])
         self.call('check-access', r['task_id'], '../outside', rc=2)
-
-    def test_foreground_compatibility(self):
-        for removed in ('start', 'wait', 'status', 'cancel', 'list', '--allow-nested', '--max-parallel'):
-            self.task(removed, rc=2)
-        r = self.task('--type', 'batch', task='Check three independent inputs.')
-        self.assertEqual(len(list((self.home / 'sessions').glob('mock-*'))), 1)
-        self.assertEqual(json.loads(Path(r['result_path']).read_text()), r)
-        self.assertEqual(self.call('list')[0]['task_id'], r['task_id'])
 
     def test_guard(self):
         from unittest.mock import patch
         with patch.dict(os.environ, self.env), session.exclusive(self.repo):
-            self.assertIn('already in use', self.task('--read-only', rc=6))
+            self.assertIn('already in use', self.task('--wait-timeout', '1', rc=6))
         self.assertIn('pre_bash', self.task('--read-only', rc=2))
-
-    def test_interrupt(self):
-        p = sp.Popen([ROOT / 'scripts/delegate.sh', '--task', 'MOCK_SLEEP', '--cwd', self.repo,
-                      '--freehand-bin', SOURCE / 'tests/mock/freehand-mock.sh', '--output-dir', self.root / 'out',
-                      '--timeout', '15'], env=self.env, stdout=sp.PIPE, text=True)
-        try:
-            for _ in range(100):
-                if (self.repo / 'sleep.pid').exists():
-                    break
-                time.sleep(.05)
-            self.assertTrue((self.repo / 'sleep.pid').exists())
-            p.terminate()
-            output, _ = p.communicate(timeout=6)
-            self.assertEqual(p.returncode, 5)
-            self.assertEqual(json.loads(output)['status'], 'cancelled')
-        finally:
-            if p.poll() is None:
-                p.kill()
-                p.wait()
 
 
 if __name__ == '__main__':

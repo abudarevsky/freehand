@@ -1,7 +1,7 @@
 {
   "name": "freehand-skills",
-  "version": "0.1.0",
-  "description": "Installer for the Freehand delegate and delegate-parallel skills",
+  "version": "0.2.0",
+  "description": "Installer for the Freehand delegate skill",
   "private": true,
   "bin": {
     "freehand-skills": "bin/install.js"
@@ -13,10 +13,7 @@
     "skills/delegate/install.py",
     "skills/delegate/install.sh",
     "skills/delegate/scripts/*.py",
-    "skills/delegate/scripts/*.sh",
-    "skills/delegate/types",
-    "skills/delegate/references",
-    "skills/delegate-parallel"
+    "skills/delegate/scripts/*.sh"
   ],
   "engines": {
     "node": ">=16"

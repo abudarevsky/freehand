@@ -3,14 +3,13 @@ import json
 import os
 import subprocess as sp
 import sys
-import threading
 from pathlib import Path
 
-import registry
 import session
 
 
-def launch(argv, start_only, wait_seconds):
+def launch(argv):
+    """Start a session that outlives this call and return its ID."""
     flags = (dict(creationflags=sp.DETACHED_PROCESS | sp.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt'
              else dict(start_new_session=True))
     child = sp.Popen([sys.executable, '-EsBu', Path(__file__).resolve()], stdin=sp.PIPE,
@@ -20,34 +19,24 @@ def launch(argv, start_only, wait_seconds):
     with child.stdout:
         line = child.stdout.readline()
     if not line:
-        raise ValueError('worker did not acknowledge launch; check list before retrying')
+        raise ValueError('worker did not acknowledge launch; check list before trying again')
     message = json.loads(line)
     if 'error' in message:
         child.wait()
         raise (session.Busy if message.get('busy') else ValueError)(message['error'])
-    out = Path(message.pop('directory'))
-    if start_only:
-        return message
-    # One bounded OS wait, no output, status calls or parent turns on progress.
-    # Popen.wait(timeout=...) busy-polls on POSIX; let a blocking waitpid
-    # wake this single caller, with a timed join for its decision deadline.
-    waiter = threading.Thread(target=child.wait, daemon=True)
-    waiter.start()
-    waiter.join(wait_seconds)
-    return registry.wait(out, 0)
+    return message['task_id']
 
 
 if __name__ == '__main__':
     import delegate
 
-    def ready(out, state):
-        print(json.dumps(dict(registry.brief(state), directory=str(out))), flush=True)
+    def ready(out):
+        print(json.dumps(dict(task_id=out.name)), flush=True)
         # Never retain the caller's pipe while executing Freehand.
         sys.stdout.close()
 
     try:
-        args = delegate.parse(json.load(sys.stdin))
-        delegate.main(args, ready)
+        delegate.child(delegate.parse(json.load(sys.stdin)), ready)
     except Exception as exc:
         if not sys.stdout.closed:
             print(json.dumps(dict(error=str(exc)[:400], busy=isinstance(exc, session.Busy))))

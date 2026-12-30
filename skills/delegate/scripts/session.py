@@ -1,4 +1,4 @@
-"""One foreground Freehand call. Keep transcripts on disk and return only the report."""
+"""One Freehand call. Keep transcripts on disk and return only the answer."""
 import hashlib
 import json
 import os
@@ -184,11 +184,11 @@ def execute(out, state, argv, env, key_name):
                 with path.open('wb') as stream:
                     for line in raw:
                         stream.write(redact(line))
-        files = report.changes(cwd, out, before, state.get('base'), redact)
+        files = report.changes(cwd, out, before)
         if files and agents.denied(state.get('policy'), files):
-            error = 'Git changes observed outside agent path policy; inspect modified-files.txt.'
+            error = 'Changes observed outside agent path policy; see the changed files.'
         elif state['read_only'] and files:
-            error = 'Git changes observed during read-only task; inspect before continuing.'
+            error = 'Files changed during a read-only request; inspect them before continuing.'
     except (OSError, ValueError, sp.SubprocessError) as exc:
         error = 'Session or audit error: ' + redact(str(exc).encode()).decode(errors='replace')[:240]
     state['ended_epoch'] = int(time.time())

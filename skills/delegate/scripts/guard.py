@@ -125,9 +125,8 @@ class Inspection:
     def writable(self, cwd, path, tree=False):
         """Refuse changes to this skill; tree also covers removing or moving a parent of it."""
         for target in (Path(os.path.abspath(cwd / path)), agents.physical(cwd / path)):
-            for skill in (SKILL, SKILL.with_name(SKILL.name + '-parallel')):
-                if target == skill or skill in target.parents or tree and target in skill.parents:
-                    raise ValueError('access denied: the delegate skills and their guard are not writable')
+            if target == SKILL or SKILL in target.parents or tree and target in SKILL.parents:
+                raise ValueError('access denied: the delegate skill and its guard are not writable')
 
     def tree(self, top):
         """Every file a recursive command could reach, checked like a named operand."""
@@ -164,7 +163,7 @@ class Inspection:
         if node.type in ('>&', '<&') and (isinstance(node.output, int) or node.output == '-'):
             return  # descriptor duplication, e.g. 2>&1
         if self.read_only and node.type != '<':
-            raise ValueError('read-only review: file output is prohibited')
+            raise ValueError('read-only: file output is prohibited')
         if node.type not in ('<', '>', '>>', '>|', '<>', '&>', '&>>', '>&') or getattr(node.output, 'kind', '') != 'word':
             raise ValueError('unsupported redirection; use literal input and output filenames')
         target = self.literal(node.output)
@@ -199,7 +198,7 @@ class Inspection:
                 for i, w in enumerate(words[1:])]
         if self.read_only and name in ('cp', 'mv', 'mkdir', 'rm', 'rmdir', 'tee', 'touch',
                                        'ctest', 'cmake', 'make', 'pytest'):
-            raise ValueError('read-only review: writes and build/test runners are prohibited')
+            raise ValueError('read-only: writes and build/test runners are prohibited')
         if name == 'cd':
             if args[:1] == ['--']:
                 args = args[1:]

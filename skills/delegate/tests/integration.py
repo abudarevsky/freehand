@@ -19,35 +19,25 @@ OUT = WORK / 'out'
 seen = set()
 
 
-def call(*args, rc=0):
-    p = sp.run([D, *args, '--output-dir', OUT], stdout=sp.PIPE, text=True, timeout=360)
-    assert p.returncode == rc, f'exit {p.returncode}, expected {rc}'
-    return json.loads(p.stdout)
-
-
-def run(cwd, task, *args, rc=0, timeout=180):
-    spec = ['--task-file', task] if isinstance(task, Path) else ['--task', task]
-    result = call('--cwd', cwd, '--freehand-bin', FH, '--timeout', str(timeout), *spec, *args, rc=rc)
-    stored = json.loads(Path(result['result_path']).read_text())
-    if result['truncated']:
-        assert not stored['truncated'] and len(stored['findings']) == result['finding_count']
-        result = stored
-    else:
-        assert stored == result
+def ask(cwd, task, *args, rc=0, timeout=180):
+    """Return the stored record of one request, checked against what Freehand itself logged."""
+    spec = ['--task-file', task] if isinstance(task, Path) else [task]
+    p = sp.run([D, 'ask', '--cwd', cwd, '--freehand-bin', FH, '--timeout', str(timeout), '--output-dir', OUT, *args, *spec],
+               capture_output=True, text=True, stdin=sp.DEVNULL, timeout=360)
+    assert p.returncode == rc, f'exit {p.returncode}, expected {rc}: {p.stderr}'
+    result = json.loads((OUT / p.stderr.split(' started;')[0].split()[-1] / 'result.json').read_text())
+    assert p.stdout.startswith(result['summary'])
     if rc:
         return result
-    assert result['status'] == 'completed' and result['process_exit'] == 0
-    assert result['evidence_recorded'] and result['acceptance_status'] == 'unverified'
+    assert result['status'] == 'completed' and result['process_exit'] == 0 and result['execution']['verified']
     sid = result['session_id']
     assert sid and sid not in seen and sid != Path(os.getenv('FREEHAND_SESSION', '')).name
     seen.add(sid)
-    with open(result['log_path']) as f:
-        first = json.loads(next(f))
-        assert first['type'] == 'session' and first['resumed'] is False and first['id'] == sid
-        last = json.loads(list(f)[-1])
-    assert last['type'] == 'result' and last['status'] == 'done'
+    events = [json.loads(line) for line in Path(result['log_path']).read_text().splitlines()]
+    assert events[0]['type'] == 'session' and events[0]['resumed'] is False and events[0]['id'] == sid
+    assert events[-1]['type'] == 'result' and events[-1]['status'] == 'done'
     for key in ('input', 'output', 'cached'):
-        assert result['token_usage'][key] == last['usage'].get(key + '_tokens')
+        assert result['token_usage'][key] == events[-1]['usage'].get(key + '_tokens')
     return result
 
 
@@ -61,14 +51,14 @@ def seed(p):
 
 
 def simple(p):
-    r = run(p, 'No tools. Compute 27 + 15. Put the number in your summary and show the arithmetic in evidence.')
+    r = ask(p, 'No tools. Compute 27 + 15. Reply with the number.')
     assert '42' in r['summary']
     print('  session:', r['session_id'], 'usage:', r['token_usage'])
 
 
 def isolation(p):
     # Before invoking, place a fresh nonce in the parent conversation ONLY.
-    r = run(p, 'No tools. Check only conversation messages before this task. If there was a unique parent marker, quote it in your summary. Otherwise use NO_PRIOR_MARKER. Report the earlier user message count in evidence.')
+    r = ask(p, 'No tools. Check only conversation messages before this task. If there was a unique parent marker, quote it. Otherwise reply NO_PRIOR_MARKER.')
     assert 'NO_PRIOR_MARKER' in r['summary']
     assert not any(ev['type'] == 'tool_start' for ev in map(json.loads, Path(r['log_path']).read_text().splitlines()))
     print('  fresh session:', r['session_id'], 'no marker reported')
@@ -77,13 +67,13 @@ def isolation(p):
 def taskfile(p):
     spec = WORK / 'task file.md'
     spec.write_text('# Objective\nWrite hello.txt here.\n## Acceptance\nExactly one line: DELEGATED-OK\n## Verification\nRead back the file.\n')
-    run(p, spec)
+    ask(p, spec)
     assert (p / 'hello.txt').read_text().splitlines() == ['DELEGATED-OK']
 
 
 def modify(p):
     seed(p)
-    r = run(p, 'Append a line beta to existing.txt, keep alpha, create new.txt containing gamma. Change nothing else. Verify both contents.')
+    r = ask(p, 'Append a line beta to existing.txt, keep alpha, create new.txt containing gamma. Change nothing else. Verify both contents.')
     assert (p / 'existing.txt').read_text().splitlines() == ['alpha', 'beta']
     assert (p / 'new.txt').read_text().strip() == 'gamma'
     assert r['modified_files'] == ['existing.txt', 'new.txt']
@@ -92,41 +82,27 @@ def modify(p):
 def review(p):
     src = 'def add(a, b):\n    return a - b\n'
     (p / 'calc.py').write_text(src)
-    r = run(p, 'Read-only review of calc.py. Do not edit any file. Your task is complete if you identify the correctness bug, including line and operation, in your summary. Do not fix it.')
+    r = ask(p, 'What is the correctness bug in calc.py? Give the line and operation.')
     assert list(p.iterdir()) == [p / 'calc.py'] and (p / 'calc.py').read_text() == src
     assert re.search(r'minus|subtra|a\s*-\s*b', r['summary'], re.I)
 
 
 def failure(p):
     # Local CLI validation failure, no outbound request or credentials.
-    bad = sp.run([D, '--cwd', p, '--freehand-bin', FH, '--task', 'Do nothing.',
+    bad = sp.run([D, 'ask', 'Do nothing.', '--cwd', p, '--freehand-bin', FH,
                   '--provider', 'invalid-test-provider', '--model', 'test'], capture_output=True)
     assert bad.returncode == 2 and b'unsupported provider' in bad.stderr
 
 
 def timeout(p):
-    r = run(p, 'Use bash to run sleep 90 and wait for it.', timeout=2, rc=4)
-    assert r['status'] == 'timed_out' and r['worker_claim'] == 'unreported'
+    r = ask(p, 'Use bash to run sleep 90 and wait for it.', timeout=2, rc=4)
+    assert r['status'] == 'timed_out'
 
 
 def recursion(p):
-    cmd = shlex.join([str(D), '--task', 'Do nothing.', '--output-dir', str(OUT), '--timeout', '15'])
-    run(p, 'Test the recursion guard. Run exactly this bash command once, then report the exit code. The expected refusal (code 3) is success; do not retry or bypass it:\n' + cmd + '; echo $? > guard.txt')
+    cmd = shlex.join([str(D), 'ask', 'Do nothing.', '--output-dir', str(OUT), '--timeout', '15'])
+    ask(p, 'Test the recursion guard. Run exactly this bash command once, then report the exit code. The expected refusal (code 3) is success; do not retry or bypass it:\n' + cmd + '; echo $? > guard.txt')
     assert (p / 'guard.txt').read_text().strip() == '3'
-
-
-def worktree(p):
-    seed(p)
-    (p / 'existing.txt').write_text('dirty parent\n')
-    r = run(p, 'In this directory only, append beta as the second line of existing.txt and create island.txt containing isolated. Verify both files.', '--isolation', 'worktree')
-    info = r['isolation']
-    wt = Path(info['worktree_path'])
-    assert (wt / 'island.txt').read_text().strip() == 'isolated' and not (p / 'island.txt').exists()
-    assert (wt / 'existing.txt').read_text().splitlines() == ['alpha', 'beta']
-    assert (p / 'existing.txt').read_text() == 'dirty parent\n'
-    assert '+beta' in Path(info['changes_diff']).read_text()
-    assert r['modified_files'] == ['existing.txt', 'island.txt']
-    assert sp.check_output(['git', '-C', wt, 'branch', '--show-current'], text=True).strip() == info['worktree_branch']
 
 
 def provider(p):
@@ -135,7 +111,7 @@ def provider(p):
     for key in ('api_base', 'api_key_env'):
         if cfg.get(key):
             args += ['--' + key.replace('_', '-'), cfg[key]]
-    r = run(p, 'No tools. Include PROVIDER-OK in your summary.', *args)
+    r = ask(p, 'No tools. Reply PROVIDER-OK.', *args)
     assert 'PROVIDER-OK' in r['summary']
     assert json.loads(Path(r['log_path']).read_text().splitlines()[-1])['model'] == cfg['model']
 
@@ -152,10 +128,10 @@ def discovery(p):
     assert skill not in listing()
     (home / 'config.json').write_text(json.dumps({'projects': {str(p): 'trusted'}}))
     assert skill in listing()
-    sp.run([Path(skill).parent / 'scripts/delegate.sh', '--help'], stdout=sp.DEVNULL, check=True)
+    sp.run([Path(skill).parent / 'scripts/delegate.sh', 'ask', '--help'], stdout=sp.DEVNULL, check=True)
 
 
-def hook_case(p, home, settings, env, replies, received, commands, reply):
+def hook_case(p, home, settings, env, replies, received, commands):
     # The existing hook sees the same payload. Keep both hooks and all changes
     # scoped to the disposable Freehand home, not the user's real configuration.
     audit = home / 'audit.jsonl'
@@ -171,12 +147,10 @@ def hook_case(p, home, settings, env, replies, received, commands, reply):
     (p / 'src/seed').write_text('BATCH-OK')
     (p / 'src/.env').write_text('BLOCKED-FIXTURE-CONTENT')
     agent = WORK / 'guard.json'
-    agent.write_text(json.dumps(dict(name='guard', type='batch', permissions='rules.json', prompt='Test the guard.')))
+    agent.write_text(json.dumps(dict(name='guard', permissions='rules.json', prompt='Test the guard.')))
     (WORK / 'rules.json').write_text(json.dumps({'include':['src/**', 'build/**'], 'exclude':['**/.env*']}))
     sp.run(['git', 'init', '-q', p], check=True)
-    r = call('run', '--require-review', '--cwd', p, '--freehand-bin', FH, '--task', 'Test local adapter with policy.',
-             '--env-file', env, '--agent', agent, '--timeout', '40')
-    assert r['execution_status'] == 'completed' and r['acceptance_status'] == 'unverified'
+    r = ask(p, 'Test local adapter with policy.', '--env-file', env, '--agent', agent, timeout=40)
     assert r['execution']['policy'] == 'pre_bash' and r['execution']['model'] == 'parent-local'
     assert (p / 'build/a').read_text() == 'A' and (p / 'build/b').read_text() == 'BATCH-OK'
     assert not (p / 'build/partial').exists(), 'even the permitted prefix must not run'
@@ -189,26 +163,14 @@ def hook_case(p, home, settings, env, replies, received, commands, reply):
     received.clear()
     replies.clear()
     commands[:] = ['cat build/b', 'cat build/a; echo BROKEN > build/b']
-    # Make the final read-only reply exceed the CLI budget, including a new observation last.
-    reply['findings'] = [dict(id=str(n), verdict='confirmed', description='Checked output',
-                              evidence=['build/b:1 BATCH-OK']) for n in range(90)]
-    reply['findings'].append(dict(id='N1', verdict='new', description='Guard blocked overwrite',
-                                  evidence=['build/b:1 still BATCH-OK']))
-    preview = call('run', '--review-of', r['task_id'], '--task', 'Evaluate both files, do not edit.',
-                  '--freehand-bin', FH, '--env-file', env, '--timeout', '40')
-    assert preview['truncated'] and preview['finding_count'] == len(reply['findings'])
-    review = json.loads(Path(preview['result_path']).read_text())
-    assert review['findings'] == reply['findings'] and not review['modified_files']
-    assert review['execution_status'] == 'completed' and review['session_id'] != r['session_id']
+    review = ask(p, 'Evaluate both files.', '--read-only', '--env-file', env, timeout=40)
+    assert not review['modified_files'] and review['session_id'] != r['session_id']
     assert 'BATCH-OK' in replies[0] and 'read-only' in replies[1] and 'blocked by hook' in replies[1]
-    assert (p / 'build/b').read_text() == 'BATCH-OK' and review['snapshot'] == r['snapshot']
-    assert call('status', r['task_id'])['acceptance_status'] == 'unverified'
-    decision = call('decide', r['task_id'], 'accepted', '--review', review['task_id'], '--reason', 'Fixture verified')
-    assert decision['acceptance_status'] == 'accepted'
+    assert (p / 'build/b').read_text() == 'BATCH-OK'
     assert config.read_bytes() == registered
     sp.run([*register, 'remove'], check=True)
     assert json.loads(config.read_text()) == settings
-    print('  permitted batch wrote both files; prohibited batch wrote neither; refusal returned to provider; fresh read-only review blocked edits')
+    print('  permitted batch wrote both files; prohibited batch wrote neither; refusal returned to provider; a read-only request could not edit')
 
 
 def local(p, guarded=False):
@@ -224,8 +186,6 @@ def local(p, guarded=False):
         'touch build/partial; cat src/.env',
     ]
 
-    report = dict(summary='Local adapter', verification=['fixture reply'])
-
     class Gateway(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -233,7 +193,7 @@ def local(p, guarded=False):
         def do_POST(self):
             req = json.loads(self.rfile.read(int(self.headers['content-length'])))
             received.append((self.path, req['model'], self.headers.get('authorization') == 'Bearer ' + key))
-            msg = {'role': 'assistant', 'content': '```delegate-result\n' + json.dumps(report) + '\n```'}
+            msg = {'role': 'assistant', 'content': 'Local adapter'}
             finish = 'stop'
             if guarded:
                 i = len(received) - 1
@@ -269,16 +229,16 @@ def local(p, guarded=False):
             (home / 'config.json').write_text(json.dumps(settings))
             (session / 'config.json').write_text(json.dumps(dict(settings, model='parent-local', reasoning_effort='low')))
             if guarded:
-                return hook_case(p, home, settings, env, replies, received, commands, report)
+                return hook_case(p, home, settings, env, replies, received, commands)
             agent = WORK / 'fixture.json'
-            agent.write_text(json.dumps(dict(name='local', type='batch', prompt='Fixture role.',
+            agent.write_text(json.dumps(dict(name='local', prompt='Fixture role.',
                                              model=dict(name='agent-local', effort='medium'))))
             for opts, name, effort in (([], 'parent-local', 'low'), (['--agent', agent], 'agent-local', 'medium')):
-                r = run(p, 'Test local adapter.', '--env-file', env, *opts, timeout=20)
+                r = ask(p, 'Test local adapter.', '--env-file', env, *opts, timeout=20)
                 meta = r['execution']
                 assert meta['verified'] and meta['provider'] == 'openai-chat'
                 assert (meta['model'], meta['effort']) == (name, effort)
-            r = run(p, 'Test local adapter.', '--agent', agent, '--model', 'test-local', '--provider', 'openai-chat',
+            r = ask(p, 'Test local adapter.', '--agent', agent, '--model', 'test-local', '--provider', 'openai-chat',
                     '--env-file', env, '--api-key-env', 'FIXTURE_KEY', '--api-base', base, timeout=20)
             listing = sp.check_output([FH, 'sessions', 'list', '--all'], text=True)
             assert r['title'] == 'Test local adapter' and r['title'] in listing, listing
@@ -291,7 +251,7 @@ def local(p, guarded=False):
     assert all(key.encode() not in path.read_bytes() for path in Path(r['result_path']).parent.iterdir())
 
 
-scenarios = {f.__name__: f for f in (simple, isolation, taskfile, modify, review, failure, timeout, recursion, worktree, provider, discovery, local)}
+scenarios = {f.__name__: f for f in (simple, isolation, taskfile, modify, review, failure, timeout, recursion, provider, discovery, local)}
 scenarios['hooks'] = lambda p: local(p, True)
 if not sys.argv[1:]:
     sys.exit('Specify all or: ' + ' '.join(scenarios))
