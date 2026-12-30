@@ -4,6 +4,7 @@ import os
 import subprocess as sp
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -176,6 +177,45 @@ class Redaction(unittest.TestCase):
         line = b'{"schema":1,"limit":4096000,"mode":"off"}'
         self.assertEqual(session.redactor(env, None)(line), line)
         self.assertEqual(session.redactor(env, 'CUSTOM')(b'abcdef-123456 k1'), b'[REDACTED] [REDACTED]')
+
+
+class FakeMsvcrt:
+    """Windows byte-range semantics: any overlap with another handle fails."""
+    LK_NBLCK, LK_UNLCK = 1, 2
+
+    def __init__(self):
+        self.held, self.handles = {}, {}
+
+    def open(self, number):
+        handle = unittest.mock.Mock()
+        handle.fileno.return_value = number
+        handle.seek.side_effect = lambda offset: self.handles.__setitem__(number, offset)
+        return handle
+
+    def locking(self, number, mode, length):
+        region = set(range(self.handles[number], self.handles[number] + length))
+        if mode == self.LK_UNLCK:
+            self.held[number] -= region
+        elif any(region & other for other in self.held.values()):
+            raise OSError('locked')
+        else:
+            self.held.setdefault(number, set()).update(region)
+
+
+class WindowsLocks(unittest.TestCase):
+    def test_readers_share_and_writers_exclude(self):
+        import session
+        fake = FakeMsvcrt()
+        readers = [session.lock_range(fake, fake.open(i), True) for i in range(3)]
+        self.assertEqual(readers, [(0, 1), (1, 1), (2, 1)])
+        writer = fake.open(100)
+        with self.assertRaises(OSError):
+            session.lock_range(fake, writer, False)
+        for number in range(3):
+            fake.held[number].clear()
+        self.assertEqual(session.lock_range(fake, writer, False), (0, session.SLOTS))
+        with self.assertRaises(OSError):
+            session.lock_range(fake, fake.open(101), True)
 
 
 if __name__ == '__main__':

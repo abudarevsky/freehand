@@ -18,6 +18,24 @@ class Busy(Exception):
     pass
 
 
+# msvcrt has no shared mode. A reader takes one free byte of this range and an
+# exclusive owner takes all of it, so they exclude each other but readers don't.
+SLOTS = 64
+
+
+def lock_range(msvcrt, handle, shared):
+    """Lock on Windows and return (offset, length), which must be unlocked."""
+    for offset, length in ([(i, 1) for i in range(SLOTS)] if shared else [(0, SLOTS)]):
+        handle.seek(offset)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, length)
+        except OSError as exc:
+            error = exc
+            continue
+        return offset, length
+    raise error
+
+
 @contextmanager
 def exclusive(identity, *, shared=False):
     """Reject accidental overlap immediately. Only declared parallel readers share a lock."""
@@ -25,19 +43,22 @@ def exclusive(identity, *, shared=False):
     locks.mkdir(parents=True, mode=0o700, exist_ok=True)
     key = hashlib.sha256(os.fsencode(identity)).hexdigest()
     with (locks / key).open('a+b') as handle:
+        region = None
         try:
             if os.name == 'nt':
-                if shared:
-                    raise ValueError('parallel mode is not supported on Windows')
                 import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                region = lock_range(msvcrt, handle, shared)
             else:
                 import fcntl
                 fcntl.flock(handle, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         except OSError as exc:
             raise Busy('parent or project already in use, or lock unavailable; do not overlap delegations') from exc
-        yield
+        try:
+            yield
+        finally:
+            if region:  # closing alone releases Windows locks only eventually
+                handle.seek(region[0])
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, region[1])
 
 
 def stop(proc):

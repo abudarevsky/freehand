@@ -37,7 +37,7 @@ The user, not the model, declares capacity, from 1 (off, the default) to 8:
 The variable overrides the file. Do not set or raise either yourself. A
 server that accepts concurrent requests may only queue them, or give each less
 context. The `pre_bash` guard from [delegate installation](../delegate/README.md)
-is required. Not supported on Windows.
+is required.
 
 ## Run
 
