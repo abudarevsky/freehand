@@ -44,6 +44,7 @@ def parse(argv):
             p.add_argument('decision', choices=('accepted', 'rejected'))
             p.add_argument('--reason', required=True)
             p.add_argument('--review', metavar='ID')
+            p.add_argument('--checked', metavar='TEXT', help='what the parent verified itself; accepts a report without evidence')
         args = p.parse_args(argv)
         if not 1 <= getattr(args, 'limit', 1) <= 100 or getattr(args, 'timeout', 1) <= 0:
             p.error('expected a positive deadline or list limit (1–100)')
@@ -258,7 +259,7 @@ def manage(a, parent):
             if a.cmd == 'gate':
                 check = verification.gate(out, meta, a.timeout)
                 return check, {'passed': 0, 'timed_out': 4}.get(check['status'], 1)
-            return verification.decide(out, meta, parent, a.decision, a.reason, a.review), 0
+            return verification.decide(out, meta, parent, a.decision, a.reason, a.review, a.checked), 0
     if a.cmd == 'cancel' and registry.current(out)['execution_status'] not in registry.TERMINAL:
         (out / 'cancel.request').touch()
     if a.cmd in ('wait', 'cancel'):

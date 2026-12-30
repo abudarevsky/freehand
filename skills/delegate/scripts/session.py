@@ -192,5 +192,5 @@ def execute(out, state, argv, env, key_name):
     except (OSError, ValueError, sp.SubprocessError) as exc:
         error = 'Session or audit error: ' + redact(str(exc).encode()).decode(errors='replace')[:240]
     state['ended_epoch'] = int(time.time())
-    result = report.assemble(out, state, rc, reason, files, error, home)
+    result = report.assemble(out, state, rc, reason, files, error, home, redact)
     return result

@@ -113,21 +113,82 @@ class Results(unittest.TestCase):
         self.assertEqual(full['modified_files'], [])
         self.assertEqual([p.name for p in self.repo.iterdir()], ['.git'])
 
-    def test_incomplete_or_malformed_cannot_support_acceptance(self):
-        base = dict(acceptance='met', summary='Done', evidence=['a:1'])
-        for bad in ('{bad}', '[]', dict(base, summary=''), dict(base, cost=float('nan')), dict(base, acceptance=None),
-                    dict(base, evidence=[]), dict(base, verification='passed'),
-                    dict(base, findings=[finding(1), finding(1)]),
-                    dict(base, findings=[finding(1), {'verdict': 'new', 'description': 'lost ID'}])):
-            with self.subTest(bad=bad):
-                r = self.launch(bad)
-                self.assertEqual((r['execution_status'], r['worker_claim'], r['acceptance_status']),
-                                 ('completed', 'unreported', 'unverified'))
+    def reply(self, text, *options, rc=0):
+        self.env['MOCK_REPLY'] = text
+        return self.call(*options, *self.args, rc=rc)
+
+    def test_report_survives_any_wrapping(self):
+        body = dict(summary='Checked', findings=[finding(1)], evidence=['a:1'])
+        raw = json.dumps(body, indent=2)
+        block = '```delegate-result\n' + raw + '\n```'
+        replies = {
+            'bare': raw, 'json fence': '```json\n' + raw + '\n```', 'plain fence': '```\n' + raw + '\n```',
+            'inside prose': 'Here is {the} report:\n' + raw + '\nThanks.', 'unclosed': '```delegate-result\n' + raw,
+            'trailing prose': block + '\nDone.', 'one line': '```delegate-result ' + json.dumps(body) + '```',
+            'broken then valid': '```delegate-result\n{bad}\n```\n' + block,
+            'valid then broken': block + '\n```delegate-result\n{bad}\n```',
+            'raw line break': block.replace('Checked', 'Checked\nall'),
+            'unrelated object': '{"summary": "sample"}\n' + raw,
+        }
+        for name, text in replies.items():
+            with self.subTest(name):
+                r = self.reply(text)
+                intact = name in ('one line', 'raw line break')  # read without any repair
+                self.assertEqual((r['report_format'], r['evidence_recorded']),
+                                 ('structured' if intact else 'recovered', True))
+                self.assertEqual(r['findings'], [finding(1)])
+                self.assertEqual(r.get('worker_reply'), None if intact else text)
+                self.assertEqual(r['unresolved_issues'], [])
+        self.assertEqual(self.reply(block)['report_format'], 'structured')
+
+    def test_shape_errors_are_repaired_not_dropped(self):
+        r = self.launch(dict(summary='Done', verification='passed', evidence=[{'line': 3}], cost=float('nan'),
+                             findings=[finding(1), finding(1), {'verdict': 'new', 'description': 'lost ID'}, 'just text']))
+        self.assertEqual((r['report_format'], r['verification'], r['acceptance_evidence']),
+                         ('recovered', ['passed'], ['{"line": 3}']))
+        self.assertEqual([(f['id'], f['verdict'], f['description']) for f in r['findings']],
+                         [('F1', 'new', 'Case 1'), ('F1-2', 'new', 'Case 1'), ('R1', 'unverified', 'lost ID'),
+                          ('R2', 'unverified', 'just text')])
+        r = self.launch(dict(findings=[finding(1)]))
+        self.assertEqual((r['summary'], r['findings']), ('Incomplete worker report.', [finding(1)]))
+
+    def test_free_text_needs_a_parent_check(self):
+        for text in ('Two gaps: a.py:3 and b.py:9.', '{"summary": "cut off", "findings": [{"id": "F1"', '[]'):
+            with self.subTest(text):
+                r = self.reply(text)
+                self.assertEqual((r['execution_status'], r['report_format'], r['summary'], r['evidence_recorded']),
+                                 ('completed', 'text', text, False))
                 self.assertTrue(r['unresolved_issues'])
-                self.assertFalse(r['evidence_recorded'])
-        self.assertEqual(r['findings'], [finding(1)])
-        self.assertIn('lost ID', r['worker_reply'])
-        self.assertIn('missing structured', self.call('decide', r['task_id'], 'accepted', '--reason', 'ok', rc=2))
+                self.assertIn('--checked', self.call('decide', r['task_id'], 'accepted', '--reason', 'ok', rc=2))
+                self.call('decide', r['task_id'], 'accepted', '--reason', 'Both gaps are real',
+                          '--checked', 'Read a.py:3 and b.py:9')
+                decision = self.call('result', r['task_id'])['decision']
+                self.assertEqual(decision['parent_check'], 'Read a.py:3 and b.py:9')
+
+    def test_evidence_free_report_is_not_recorded_as_evidence(self):
+        r = self.launch(dict(acceptance='met', summary='Done', evidence=[]))
+        self.assertEqual((r['evidence_recorded'], r['worker_claim']), (False, 'unreported'))
+
+    def test_missing_reply_comes_from_the_journal(self):
+        journal = self.root / 'home/sessions/s1/log'
+        journal.mkdir(parents=True)
+        lines = [dict(kind='assistant', text='early'), dict(kind='tool_result'),
+                 dict(kind='assistant', text=json.dumps(dict(summary='Partial secret-1', evidence=['a:1'])))]
+        (journal / 'journal.jsonl').write_text('\n'.join(map(json.dumps, lines)) + '\n{"kind": "assis')
+        out = self.root / 'task'
+        out.mkdir()
+        state = dict(task_id='t', cwd='.', verification_policy={}, review_of=None, correction_of=None, isolation='context',
+                     started_epoch=1, ended_epoch=2)
+        session = '{"type":"session","schema":1,"id":"s1","resumed":false}\nnot json\n'
+        redact = lambda data: data.replace(b'secret-1', b'[REDACTED]')
+        for tail, rc, stop, status in (('', 141, 'timed_out', 'timed_out'), ('', 1, None, 'failed'),
+                                       ('{"type":"result","status":"done","summary":""}\n', 0, None, 'completed')):
+            with self.subTest(status):
+                (out / 'events.jsonl').write_text(session + tail)
+                r = report.assemble(out, state, rc, stop, home=self.root / 'home', redact=redact)
+                self.assertEqual((r['status'], r['summary'], r['acceptance_evidence']),
+                                 (status, 'Partial [REDACTED]', ['a:1']))
+        self.assertEqual(report.last_reply(self.root / 'home', '../s1', redact), '')
 
     def test_failed_execution_preserves_partial_work_and_parent_can_continue(self):
         with patch.dict(self.env, MOCK_EXIT='1', MOCK_STATUS='error'):

@@ -102,12 +102,14 @@ def gate(out, meta, seconds):
     return record
 
 
-def decide(out, meta, parent, decision, reason, review):
+def decide(out, meta, parent, decision, reason, review, checked=None):
     if not reason.strip() or len(reason) > 1000:
         raise ValueError('provide a concise parent rationale (1–1000 characters)')
+    if checked is not None and (not checked.strip() or len(checked) > 1000):
+        raise ValueError('describe what the parent checked (1–1000 characters)')
     result = pending(out, reject=decision == 'rejected')
     policy = meta['verification_policy']
-    evidence = dict(reason=reason, parent=meta['parent_session'], epoch=int(time.time()))
+    evidence = dict(reason=reason, **({'parent_check': checked} if checked else {}), parent=meta['parent_session'], epoch=int(time.time()))
     if decision == 'accepted':
         if result.get('intervention'):
             raise ValueError('unresolved intervention: inspect the blocker before continuing')
@@ -121,8 +123,8 @@ def decide(out, meta, parent, decision, reason, review):
             evidence['gate'] = check
         if policy['require_review'] and not review:
             raise ValueError('independent review required; supply --review ID')
-        if not review and 'gate' not in policy and not result.get('evidence_recorded'):
-            raise ValueError('missing structured evidence; reject or verify separately')
+        if not review and 'gate' not in policy and not result.get('evidence_recorded') and not checked:
+            raise ValueError('report has no recorded evidence; verify it yourself and pass --checked, or reject it')
     if review:
         other = registry.lookup(review)
         reviewer = registry.metadata(other, parent)

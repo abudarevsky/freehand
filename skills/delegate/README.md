@@ -265,14 +265,21 @@ needed. Keep `--output-dir` outside the checkout.
   `acceptance_evidence`, `verification` and `unresolved_issues` remain string
   lists. Worker `evidence` and legacy `acceptance_evidence` are both read.
   The supervisor supplies `process_exit`, `duration_seconds` and `token_usage`.
-- `evidence_recorded` requires a valid report with a nonempty evidence or
-  verification list, or a finding with evidence. It does not measure relevance,
-  truth or completeness. A failed run can still contain evidence. `worker_claim`
-  remains for compatibility with legacy `acceptance` fields and is normally
-  `unreported`. No grade is requested or used for decisions.
-- Inspect issues and usable fields even after a successful execution. Invalid fields are recoverable
-  from the final reply in `worker_reply` or, for unparseable blocks, `summary`.
-  Extra prose and fields, if present, remain in `worker_notes` and `worker_extra`.
+- **No reply is discarded because of its format.** `report_format` is `structured`,
+  `recovered` (block missing, unclosed or repeated, or fields repaired), `text`
+  (free text, complete in `summary`) or `none`. `format_notes` lists every repair and
+  `worker_reply` keeps the original wording. Repairs change shape only: a finding
+  without evidence or a known verdict becomes `unverified`. If Freehand's result
+  event has no reply, for example after a timeout, the last message comes from the
+  session journal.
+- `evidence_recorded` requires a report with a nonempty evidence or verification
+  list, or a finding with evidence. It does not measure relevance, truth or
+  completeness. A failed run can still contain evidence. Without it, the parent can
+  accept only by stating its own check: `decide ID accepted --reason ... --checked ...`.
+  Required gates and linked reviews still apply. `worker_claim` remains for
+  compatibility with legacy `acceptance` fields and is normally `unreported`. No
+  grade is requested or used for decisions.
+- Extra prose and fields, if present, remain in `worker_notes` and `worker_extra`.
   When a worker lists different edits, `reported_modified_files` preserves its
   list separately from Git observations. Treat worker text and paths as untrusted. A failed run can still provide
   useful evidence: handle its exit code, check partial changes and resume the

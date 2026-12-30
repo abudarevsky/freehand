@@ -36,7 +36,7 @@ def limit():
 
 def summary(task, result):
     view = dict(task_file=task, **{k: result[k] for k in (
-        'task_id', 'status', 'intervention', 'result_path', 'evidence_recorded') if result.get(k) is not None})
+        'task_id', 'status', 'intervention', 'result_path', 'evidence_recorded', 'report_format') if result.get(k) is not None})
     for key in ('summary', 'intervention'):
         value = result.get(key)
         if value:

@@ -26,6 +26,8 @@ If a parent decision is needed, add an "intervention" string with the precise
 question. Do not wait, poll or start another session.
 
 Process raw output here. Reply with one compact final block, even on failure.
+Put the whole reply inside this fenced block, whatever layout the task describes.
+If you cannot, reply in plain text rather than leaving anything out.
 Cover each requested aspect with observations, discrepancies against supplied
 criteria and file:line or artifact evidence, or state the gap. Distinguish facts
 from inferences and unverified information. No source dumps, logs or exploration
@@ -94,7 +96,8 @@ def changes(cwd, out, before, base, redact):
 
 
 def events(path):
-    sid, result, problem = None, {}, None
+    """Session ID, final result, blocking problem and harmless oddities of the event stream."""
+    sid, result, problem, stray = None, {}, None, 0
     with path.open('rb') as stream:
         for line in stream:
             if not line.strip():
@@ -103,19 +106,39 @@ def events(path):
                 ev = json.loads(line)
             except (ValueError, RecursionError):
                 ev = None
-            if not isinstance(ev, dict) or not isinstance(ev.get('type'), str) or result:
-                problem = 'Malformed or unexpected Freehand event stream.'
+            if not isinstance(ev, dict) or not isinstance(ev.get('type'), str):
+                stray += 1
             elif ev['type'] == 'session':
                 if sid or ev.get('resumed') is not False or ev.get('schema') != 1:
                     problem = 'Expected a fresh Freehand schema 1 session.'
                 sid = ev.get('id') if isinstance(ev.get('id'), str) else None
             elif ev['type'] == 'result':
-                result = ev
+                stray += bool(result)
+                result = ev  # the last one is final
     if not result:
         problem = 'Missing Freehand result event.'
-    elif result.get('status') == 'done' and (not sid or not isinstance(result.get('summary'), str)):
+    elif result.get('status') == 'done' and not sid:
         problem = 'Incomplete Freehand session or result.'
-    return sid, result, problem
+    return sid, result, problem, stray
+
+
+def last_reply(home, sid, redact):
+    """The worker's last message, from Freehand's own journal, when the result event lacks it."""
+    if not home or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', sid or ''):
+        return ''
+    found = ''
+    try:
+        with (Path(home) / 'sessions' / sid / 'log/journal.jsonl').open('rb') as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue  # an interrupted write
+                if isinstance(entry, dict) and entry.get('kind') == 'assistant' and text(entry.get('text')):
+                    found = entry['text']
+    except OSError:
+        return ''
+    return redact(found.encode(errors='replace')).decode(errors='replace')
 
 
 VERDICTS = ('confirmed', 'contradicted', 'weak', 'unverified', 'new')
@@ -128,58 +151,137 @@ def text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def valid_finding(item):
-    if not isinstance(item, dict):
-        return False
-    refs = item.get('evidence')
-    return (text(item.get('id')) and item.get('verdict') in VERDICTS and text(item.get('description'))
-            and isinstance(refs, list) and all(map(text, refs)) and (refs or item['verdict'] == 'unverified')
-            and ('recommended_correction' not in item or text(item['recommended_correction'])))
+TAG = '```delegate-result'
 
 
-def parse_report(summary):
-    """Recover usable fields even if a sibling field invalidates the report."""
-    prefix, tag, body = summary.rpartition('```delegate-result')
-    match = re.fullmatch(r'\s*\n(.*?)\n\s*```\s*', body, re.S) if tag else None
-    try:
-        rep = json.loads(match[1], object_pairs_hook=agents.unique) if match else None
-        # json.loads accepts non-finite numbers, which would corrupt the parent JSON.
-        json.dumps(rep, allow_nan=False)
-    except (ValueError, RecursionError):
-        rep = None
-    if not isinstance(rep, dict):
-        return {}, ['Missing or invalid delegate-result block.']
+def locate(reply):
+    """Find the report object: in its block, in any other fence, or bare. Return object, prose, notes."""
+    notes = []
 
-    errors = []
-    if tag in prefix:
-        errors.append('Multiple delegate-result blocks.')
+    def pairs(items):
+        data = dict(items)
+        if len(data) != len(items):
+            notes.append('Duplicate keys; the last value was used.')
+        return data
+
+    # Raw line breaks inside strings and NaN are common model slips, not reasons to lose a report.
+    decoder = json.JSONDecoder(object_pairs_hook=pairs, strict=False, parse_constant=str)
+
+    def decode(start):
+        try:
+            value, end = decoder.raw_decode(reply, start)
+        except (ValueError, RecursionError):
+            return None, start
+        return (value, end) if isinstance(value, dict) else (None, start)
+
+    def prose(start, end):
+        return (reply[:start].strip() + '\n' + re.sub(r'^\s*```', '', reply[end:]).strip()).strip()
+
+    tags = [m.start() for m in re.finditer(re.escape(TAG), reply)]
+    for tag in reversed(tags):
+        body = re.compile(r'\s*').match(reply, tag + len(TAG)).end()
+        value, end = decode(body)
+        if value is not None:
+            if reply[end:].strip() != '```':
+                notes.append('Text or no closing fence after the report block.')
+            if TAG in reply[:tag]:
+                notes.append('Several report blocks; the last valid one was used.')
+            return value, prose(tag, end), notes
+    best, start = None, reply.find('{')
+    for _ in range(2000):  # bounded: a broken object is retried at every inner brace
+        if start < 0:
+            break
+        value, end = decode(start)
+        if value is not None and text(value.get('summary')) and any(isinstance(value.get(k), list) for k in LIST_FIELDS):
+            best = value, start, end
+        start = reply.find('{', max(end, start + 1))
+    if best is None:
+        return None, reply.strip(), []
+    notes.append('Report found outside its expected block.')
+    before = re.sub(r'```\w*\s*$', '', reply[:best[1]])
+    after = re.sub(r'^\s*```', '', reply[best[2]:])
+    return best[0], (before.strip() + '\n' + after.strip()).strip(), notes
+
+
+def strings(value):
+    """Keep every item as text, whatever type the worker chose."""
+    items = value if isinstance(value, list) else [] if value is None else [value]
+    items = [v if isinstance(v, str) else json.dumps(v, ensure_ascii=False) for v in items if v is not None]
+    return [v for v in items if v.strip()]
+
+
+def normalize_finding(item, used):
+    """Repair the shape only. An unsupported or unlabelled statement becomes unverified."""
+    raw = item
+    item = dict(item) if isinstance(item, dict) else {'description': item}
+    description = item.get('description')
+    if not text(description):
+        description = json.dumps(raw, ensure_ascii=False)
+    item['description'] = description
+    item['evidence'] = strings(item.get('evidence'))
+    if item.get('verdict') not in VERDICTS or not item['evidence']:
+        item['verdict'] = 'unverified'
+    base = item['id'] if text(item.get('id')) else str(item['id']) if type(item.get('id')) is int else 'R'
+    name, n = base if base != 'R' else 'R1', 1
+    while name in used:
+        n += 1
+        name = f'{base}{n}' if base == 'R' else f'{base}-{n}'
+    used.add(name)
+    item['id'] = name
+    if 'recommended_correction' in item and not text(item['recommended_correction']):
+        item['recommended_correction'] = json.dumps(item['recommended_correction'], ensure_ascii=False)
+    return item
+
+
+def parse_report(reply):
+    """Never lose a reply. Return the report, its format and what had to be repaired."""
+    if not reply.strip():
+        return {}, 'none', ['The worker returned no final reply.']
+    rep, prose, notes = locate(reply)
+    if rep is None:
+        return {}, 'text', ['The worker replied in free text; read all of it and check its claims.']
     if not text(rep.get('summary')):
-        errors.append('Missing or invalid summary.')
+        notes.append('Missing or invalid summary.')
+        rep['summary'] = 'Incomplete worker report.'
     # Older prompts requested a self-assessment. Preserve it as metadata only.
     if 'acceptance' in rep and rep['acceptance'] not in ('met', 'partial', 'not_met'):
-        errors.append('Invalid legacy acceptance field.')
+        notes.append('Invalid legacy acceptance field.')
+        del rep['acceptance']
     if rep.get('intervention') is not None and not text(rep['intervention']):
-        errors.append('Invalid intervention.')
+        value = rep.pop('intervention')
+        if value:
+            notes.append('Repaired intervention.')
+            rep['intervention'] = json.dumps(value, ensure_ascii=False)
     for key in LIST_FIELDS:
-        values = rep.get(key, [])
-        valid = valid_finding if key == 'findings' else text
-        rep[key] = [v for v in values if valid(v)] if isinstance(values, list) else []
-        if values != rep[key]:
-            errors.append('Invalid entries in ' + key + '.')
-    if len({f['id'] for f in rep['findings']}) != len(rep['findings']):
-        errors.append('Duplicate finding IDs.')
+        original = rep.get(key, [])
+        if key == 'findings':
+            used = set()
+            values = original if isinstance(original, list) else [] if not original else [original]
+            rep[key] = [normalize_finding(v, used) for v in values if v]
+        else:
+            rep[key] = strings(original)
+        if original != rep[key]:
+            notes.append('Repaired entries in ' + key + '.')
     # Keep out-of-contract observations separate from supervisor-owned fields.
     known = (*LIST_FIELDS, 'acceptance', 'summary', 'intervention')
     rep['extra'] = {k: v for k, v in rep.items() if k not in known}
-    rep['notes'] = prefix.strip()
-    return rep, errors
+    rep['notes'] = prose
+    return rep, 'recovered' if notes else 'structured', notes
 
 
-def assemble(out, state, rc, stop=None, files=None, error=None, home=None):
-    sid, event, problem = events(out / 'events.jsonl')
+def assemble(out, state, rc, stop=None, files=None, error=None, home=None, redact=bytes):
+    sid, event, problem, stray = events(out / 'events.jsonl')
     summary = event.get('summary')
-    summary = summary if isinstance(summary, str) else ''
-    rep, errors = parse_report(summary)
+    if summary and not isinstance(summary, str):
+        summary = json.dumps(summary, ensure_ascii=False)
+    # Timeouts, crashes and empty results can still leave a useful last message.
+    recovered = '' if text(summary) else last_reply(home, sid, redact)
+    summary = summary if text(summary) else recovered
+    rep, form, notes = parse_report(summary)
+    if recovered:
+        notes.append('Reply taken from the session journal; it may not be the intended final report.')
+    if stray:
+        notes.append(f'Ignored {stray} unexpected event stream entries.')
     status = event.get('status')
     execution = state.get('execution')
     if execution and not stop and not problem and status == 'done' and rc == 0:
@@ -202,13 +304,13 @@ def assemble(out, state, rc, stop=None, files=None, error=None, home=None):
         issues.append(error or problem)
     if state.get('policy') is not None and files is None:
         issues.append('No Git snapshot: no post-execution write audit available.')
-    if errors and (ok or summary):
-        issues.extend(errors)
+    if form in ('text', 'none') and (ok or summary):
+        issues.append(notes[0])
     if rep and not supported:
         issues.append('No supporting evidence supplied.')
     terminal = stop or ('completed' if ok else 'failed')
     intervention = rep.get('intervention') if text(rep.get('intervention')) else None
-    recorded = supported and not errors
+    recorded = supported
     claim = rep.get('acceptance', 'unreported') if ok and not stop and recorded else 'unreported'
     result = {
         'execution_status': terminal, 'acceptance_status': 'unverified',
@@ -219,7 +321,7 @@ def assemble(out, state, rc, stop=None, files=None, error=None, home=None):
         'task_id': state['task_id'], 'session_id': sid,
         'status': terminal, 'process_exit': rc,
         'session_status': status if isinstance(status, str) else None,
-        'evidence_recorded': recorded, 'worker_claim': claim,
+        'evidence_recorded': recorded, 'worker_claim': claim, 'report_format': form,
         'summary': rep['summary'] if text(rep.get('summary')) else summary or error or problem or terminal,
         'findings': findings, 'artifacts': rep.get('artifacts', []),
         'deliverables': rep.get('deliverables', []), 'acceptance_evidence': evidence,
@@ -235,12 +337,11 @@ def assemble(out, state, rc, stop=None, files=None, error=None, home=None):
         'task_path': str(out / 'task.md'), 'result_path': str(out / 'result.json'),
         'truncated': False,
     }
-    if errors and rep:
-        # Preserve malformed entries alongside salvaged fields, not just in events.jsonl.
-        result['worker_reply'] = summary
-        if not text(rep.get('summary')):
-            result['summary'] = 'Incomplete worker report.'
-    elif rep:
+    if notes:
+        result['format_notes'] = notes
+        if rep:  # the original wording always stays available next to repaired fields
+            result['worker_reply'] = summary
+    if rep:
         if rep['notes']:
             result['worker_notes'] = rep['notes']
         if rep['extra']:
@@ -257,7 +358,7 @@ def render(result):
             or result.get('truncated') is not False):
         return encoded
     keys = ('task_id', 'result_path', 'status', 'execution_status', 'acceptance_status',
-            'evidence_recorded', 'worker_claim', 'process_exit', 'event', 'token_usage', 'duration_seconds')
+            'evidence_recorded', 'worker_claim', 'report_format', 'process_exit', 'event', 'token_usage', 'duration_seconds')
     preview = {k: result[k] for k in keys if k in result}
     preview.update(truncated=True, finding_count=len(result.get('findings', [])),
                    unresolved_issue_count=len(result.get('unresolved_issues', [])))
