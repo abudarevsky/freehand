@@ -1,17 +1,26 @@
 ---
 name: delegate
-description: Keep the user objective and decisions in the parent. Optionally isolate research, inspection, diagnosis, a related batch, implementation or independent verification in one fresh Freehand session at a time.
+description: Use when a task has several phases or many similar parts, needs far more reading than its result, or produces work that should be checked by someone who didn't write it. Read it before starting such work. Runs one bounded task at a time in a fresh Freehand session; the parent keeps the objective, plan and decisions.
 ---
 
 # Delegate selectively
 
 ## Decide whether to delegate
 
-**Keep the original objective, reasoning and decisions in the parent.** At any turn, ask what information, operational result or independent feedback would advance the current work. A handoff serves that next step; it never replaces the parent's workflow. A mental check is enough.
+**The parent keeps the objective, plan and decisions.** A handoff returns one result the parent needs next; it never replaces the parent's workflow.
 
-Work directly by default, especially for inexpensive or tightly coupled work. Delegate only when the benefit outweighs setup, duplicated inputs, lost cache, verification and integration. Consider how much incidental material would enter the parent context, how relevant the returned evidence will be and whether a fresh perspective matters. Preserve continuity, not just fewer tokens. Being able to delegate is not a reason to do it.
+**Decide early.** Size the work first (list files, count units, sample one) and decide **before** reading all the sources or producing the output. Once the material is in the parent's context, isolating it again mostly repeats the cost. Decide again when a phase ends or a result changes the plan.
 
-Isolate information-heavy research, source inspection, diagnosis or repetitive processing. Group related operations and regression checks into one coherent micro-batch per outcome, not by file or token count. Delegate self-contained implementation only when isolation helps. Reassess after each result. Run sessions sequentially; no nested delegation, scheduling, forks, automatic retries or wait loops.
+Delegate when at least one holds:
+
+- **Volume:** the work needs far more source material, logs or trial and error than the result the parent must keep.
+- **Repetition:** many similar units need the same care. Run them one at a time under one contract; review the first result and correct the contract before continuing.
+- **Phases:** a planned phase is self-contained, with its own acceptance criteria.
+- **Independence:** finished work needs a check by someone who did not produce it.
+
+Work directly when the whole job fits comfortably in the parent's context, when steps are tightly coupled, or when writing the contract and reviewing the result would cost more than doing the work. The skill being available is not a reason to delegate, and working directly does not rule out an independent check at the end.
+
+Group related operations and their checks into one coherent outcome, not by file or token count. Run sessions sequentially; no nested delegation, scheduling, forks, automatic retries or wait loops.
 
 ## Scope a selected handoff
 
@@ -24,7 +33,7 @@ Start with fresh context. Supply only what this mission needs, never parent hist
 
 The delegate may choose or switch permitted tools and methods, group and reorder steps, and retry a failed operation for a specific reason. It must not change the mission, invent criteria, make strategic decisions or grade its own response. If blocked, return available findings, the blocker and any precise `intervention` question instead of waiting.
 
-**Independent verification:** when a fresh check would help, use `--read-only` for a claim, decision, artifact or implementation. Provide the subject, paths and verification criteria, not the parent's reasoning or desired verdict. Request supporting evidence, contradictions, omissions and uncertainties. The parent interprets them. Use linked review below when required; do not add a verifier by default.
+**Independent verification:** use `--read-only` to check a claim, decision, artifact or implementation when an error would matter and no test or script would expose it. A producer's own "complete" or "fixed" is a claim, not evidence. Provide the subject, paths and verification criteria, not the parent's reasoning or desired verdict. Request supporting evidence, contradictions, omissions and uncertainties. The parent interprets them. Use linked review below when required. Skip the verifier when a deterministic check or a quick parent inspection is enough.
 
 - Pass a short, non-sensitive `--title` in the user's language naming action and subject, e.g. `Review CSV cancellation handling`, including for reviews and corrections. Freehand and Delegate display it. If omitted, the launcher derives it from the task.
 - Use `--type batch` for related inspections, tests, builds or repetitive operations. Prefer deterministic scripts, grouped Bash calls and separate exit codes. Otherwise omit `--type`. With a trusted `--agent /absolute/role.json` (or `.md`), the agent alone controls type. Composition: method → role → access rules → task → report contract.
