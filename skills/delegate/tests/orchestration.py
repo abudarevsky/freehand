@@ -211,6 +211,70 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.decide(next_id, '--review', check['task_id'])['acceptance_status'], 'accepted')
         self.assertEqual(self.call('result', id)['acceptance_status'], 'rejected')
 
+    def prove(self, id, findings, *args, rc=0, **extra):
+        body = dict(summary='Checked', findings=findings, **extra)
+        with patch.dict(self.env, MOCK_REPLY='```delegate-result\n' + json.dumps(body) + '\n```'):
+            return self.call('run', '--assert', id, '--freehand-bin', MOCK, *args, rc=rc)
+
+    def test_acceptance_is_proved_in_a_separate_session(self):
+        for git in (True, False):
+            with self.subTest(git=git):
+                if not git:
+                    self.repo = self.root / 'plain'
+                    self.repo.mkdir()
+                    (self.repo / '.gitignore').write_text('build/\n')
+                criteria = self.root / 'criteria.md'
+                criteria.write_text('# Phase 1\n- C1: Rows are exported\n  including filtered ones\n**C2**: Bad paths fail\n')
+                first = self.launch('--acceptance', criteria, task='MOCK_EDIT')
+                id = first['task_id']
+                self.assertEqual(first['verification_policy']['acceptance'], ['C1', 'C2'])
+                self.assertIn('file.txt', first['modified_files'])
+                self.assertIn('C1: Rows are exported including filtered ones', Path(first['task_path']).read_text())
+                self.assertIn('independent review', self.decide(id, rc=2))
+                (self.repo / 'build').mkdir(exist_ok=True)
+                if git:
+                    (self.repo / '.git/info/exclude').write_text('build/\n')
+                (self.repo / 'build/out').write_text(str(time.time()))  # ignored output is not a change
+
+                ok = dict(id='C1', verdict='confirmed', description='Exported 3 of 3', evidence=['run: exit 0'])
+                bad = dict(id='c2', verdict='contradicted', description='x' * 900, evidence=['run: exit 0, no error'])
+                r = self.prove(id, [ok, bad])
+                self.assertEqual(r['assertions'], {'C1': 'confirmed', 'C2': 'contradicted'})
+                self.assertEqual([f['id'] for f in r['open']], ['c2'])
+                self.assertLess(len(json.dumps(r)), 2500)
+                self.assertNotIn('verification_policy', r)
+                full = json.loads(Path(r['result_path']).read_text())
+                self.assertEqual(len(full['findings'][1]['description']), 900)
+                self.assertIn('Bad paths fail', (Path(r['result_path']).parent / 'task.md').read_text())
+                self.assertIn('C2 contradicted', self.decide(id, '--review', r['task_id'], rc=2))
+                self.decide(id, '--review', r['task_id'], verdict='rejected')
+
+                fixed = self.launch('--correction-of', id, task='MOCK_EDIT')['task_id']
+                r = self.prove(fixed, [ok])
+                self.assertEqual(r['assertions']['C2'], 'unverified')  # silence is not proof
+                self.assertIn('C2 unverified', self.decide(fixed, '--review', r['task_id'], rc=2))
+                self.decide(fixed, '--review', r['task_id'], '--checked', 'Ran the bad path; it failed as required')
+                self.assertEqual(self.call('result', fixed)['decision']['settled_by_parent'], ['C2 unverified'])
+
+                third = self.launch('--acceptance', criteria)['task_id']
+                good = dict(bad, verdict='confirmed')
+                r = self.prove(third, [ok, good, dict(bad, id='N1', verdict='new')])
+                self.assertIn('N1 new', self.decide(third, '--review', r['task_id'], rc=2))
+                r = self.prove(third, [ok, good])
+                self.assertEqual(r['open'], [])
+                self.decide(third, '--review', r['task_id'])
+
+    def test_assertion_session_must_not_change_the_work(self):
+        criteria = self.root / 'criteria.md'
+        criteria.write_text('no ids here')
+        self.assertIn('unique IDs', self.launch('--acceptance', criteria, rc=2))
+        self.assertIn('without --acceptance', self.prove(self.launch('--require-review')['task_id'], [], rc=2))
+        criteria.write_text('C1: Works')
+        id = self.launch('--acceptance', criteria)['task_id']
+        r = self.call('run', '--assert', id, '--freehand-bin', MOCK, '--task', 'MOCK_EDIT', rc=1)
+        self.assertIn('changed during review: file.txt', ' '.join(r['unresolved_issues']))
+        self.assertIn('stale', self.prove(id, [], rc=2))
+
     @unittest.skipUnless(fixture.PARSER, 'install the optional hook parser')
     def test_guard_and_audit(self):
         id = self.launch('--require-review')['task_id']

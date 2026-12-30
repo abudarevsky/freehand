@@ -61,7 +61,8 @@ cases. Limit the summary to one paragraph; omit logs.
 
 **Independent verification:** give the subject, original criteria and relevant
 paths without the parent's analysis. Use `--read-only` for a standalone check.
-For a required linked review, set `--require-review` at implementation launch,
+To prove an implementation, write its criteria for `--acceptance` and use
+`--assert ID`; no review task is needed. For a read-only linked review, set `--require-review` at implementation launch,
 then use `--review-of ID` on the actual checkout. For example:
 
 ```markdown

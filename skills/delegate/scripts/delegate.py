@@ -53,11 +53,15 @@ def parse(argv):
         p.add_argument('--wait-timeout', type=int, default=registry.WAIT_LIMIT)
     follow = p.add_mutually_exclusive_group()
     follow.add_argument('--review-of', metavar='ID', help='guarded read-only review of the actual checkout')
+    follow.add_argument('--assert', dest='asserting', metavar='ID',
+                        help='prove the acceptance criteria of a finished task in a fresh session that may build and run it')
     follow.add_argument('--correction-of', metavar='ID', help='correct rejected work, preserving verification requirements')
     p.add_argument('--require-review', action='store_true')
+    p.add_argument('--acceptance', type=Path, metavar='FILE',
+                   help='parent-written criteria (lines like "C1: outcome"), fixed before work and proved with --assert')
     p.add_argument('--parallel-pilot', metavar='ID', help=argparse.SUPPRESS)  # set by fan-out
     p.add_argument('--gate', type=Path, help='trusted parent-run Bash gate file to pin before execution')
-    src = p.add_mutually_exclusive_group(required=True)
+    src = p.add_mutually_exclusive_group()
     src.add_argument('--task')
     src.add_argument('--task-file', type=Path)
     p.add_argument('--cwd', type=Path, default=Path.cwd())
@@ -74,13 +78,19 @@ def parse(argv):
     p.add_argument('--env', action='append', default=[], metavar='KEY=VALUE')
     p.add_argument('--env-file', type=Path, action='append', default=[])
     args = p.parse_args(argv)
+    if args.asserting:
+        if args.read_only:
+            p.error('assertion sessions build and run the work; use --review-of for a read-only review')
+        args.review_of = args.asserting
+    elif args.task is None and args.task_file is None:
+        p.error('one of the arguments --task --task-file is required')
     if args.review_of or args.correction_of:
-        if args.isolation != 'context' or args.gate or args.require_review:
+        if args.isolation != 'context' or args.gate or args.require_review or args.acceptance:
             p.error('follow-up must use the original checkout and verification requirements')
-        if args.review_of:
+        if args.review_of and not args.asserting:
             args.read_only = True
     if args.parallel_pilot and (not args.read_only or args.review_of or args.correction_of or args.gate
-                                or args.require_review or args.isolation != 'context'):
+                                or args.require_review or args.acceptance or args.isolation != 'context'):
         p.error('parallel tasks are independent read-only tasks, without follow-up, gate or worktree')
     if args.timeout < 0 or getattr(args, 'wait_timeout', 1) <= 0:
         p.error('invalid timeout')
@@ -154,11 +164,31 @@ def run(a, parent, cwd, root, policy, ready):
                      agent=agent.get('name'), agent_path=str(a.agent.resolve()) if a.agent else None,
                      type=kind, policy='pre_bash' if 'policy' in agent else None)
     hook.preflight(env, agent.get('policy'), cwd)
-    task = a.task_file.read_text(encoding='utf-8') if a.task_file else a.task
-    if not task.strip() or '\x00' in task:
+    task = a.task_file.read_text(encoding='utf-8') if a.task_file else a.task or ''
+    if not (task.strip() or a.asserting) or '\x00' in task:
         raise ValueError('empty or invalid task')
     title = task_title(a, task, session.redactor(env, options.get('api_key_env')))
-    if a.review_of:
+    accept = policy.get('acceptance') if not a.review_of else None
+    listing = '\n'.join(f'- {name}: {text}' for name, text in (accept or {}).get('criteria', a.criteria))
+    if accept:
+        task += ('\n\n## Acceptance criteria (fixed by the parent)\n' + listing +
+                 '\n\nA separate session will prove each one against the real result. Report any criterion you '
+                 'could not meet and any requested part you left out.')
+    if a.asserting:
+        env['PYTHONDONTWRITEBYTECODE'] = '1'  # do not litter the checkout under test
+        env['PYTEST_ADDOPTS'] = (env.get('PYTEST_ADDOPTS', '') + ' -p no:cacheprovider').strip()
+        task = ('Prove or disprove each acceptance criterion for ' + a.review_of + ' against the real result in this '
+                'checkout. You did not write it; its documentation, tests and reports are claims.\n\n## Criteria\n' + listing +
+                '\n\n## Method\nExercise the behavior: build, run the tests and drive the program as a user would, including '
+                'a case that should fail. Read only the code you need. Existing tests count only if they check the '
+                'criterion through the real result without enabling anything it does not enable itself. Look at '
+                'user-visible output, not only its text. Do not change the checkout: put builds, data and scripts in a new temporary '
+                'directory outside it. Do not repair anything or decide acceptance.\n\n## Findings\nReturn exactly one '
+                'finding per criterion with the criterion ID as its `id`: `confirmed` (you saw it hold), `contradicted` (you '
+                'saw it fail), `weak` (partly shown) or `unverified` (say why). Evidence is the command and its '
+                'outcome, or file:line. Keep each to two sentences. Add separate `new` findings only for problems '
+                'that could lose data, mislead the user or break a stated requirement.' + ('\n\n' + task if task.strip() else ''))
+    elif a.review_of:
         task = ('Independent read-only review of ' + a.review_of + '. Challenge claims against the actual files. '
                 'Look for counterexamples and omissions. '
                 'Cite file:line evidence. List unmet or unverified criteria in unresolved_issues. '
@@ -194,7 +224,7 @@ def run(a, parent, cwd, root, policy, ready):
                  isolation=a.isolation, parent_session=Path(parent).name if parent else None, title=title,
                  parent_path=str(Path(parent).resolve()) if parent else None, verification_policy=policy,
                  review_of=a.review_of, correction_of=a.correction_of,
-                 read_only=a.read_only, execution=execution, policy=agent.get('policy'), checkout=str(root), **extra)
+                 read_only=a.read_only, asserting=bool(a.asserting), execution=execution, policy=agent.get('policy'), checkout=str(root), **extra)
     worktree_lock = session.exclusive(root) if a.isolation == 'worktree' else nullcontext()
     with worktree_lock, session.exclusive('lifetime:' + task_id):
         registry.atomic(out / 'task.json', state)
@@ -207,10 +237,13 @@ def run(a, parent, cwd, root, policy, ready):
             try:
                 result['snapshot'] = verification.fingerprint(root)
                 if a.review_of and result['snapshot'] != a.expected_snapshot:
-                    raise ValueError('implementation changed during read-only review')
+                    raise ValueError('implementation changed during review: '
+                                     + (', '.join(result.get('modified_files', [])[:5]) or 'unknown files'))
             except (OSError, ValueError) as exc:
                 result.update(status='failed', execution_status='failed', event='failed')
                 result['unresolved_issues'].append(str(exc)[:240])
+        if a.asserting:
+            result['assertions'] = report.assertions(a.criteria, result.get('findings', []))
         registry.publish(out, result)
         return result
 
@@ -292,7 +325,8 @@ def main(a, ready=None):
         result, rc = manage(a, parent)
         print(report.render(result))
         return rc
-    policy = verification.plan(a.gate, a.require_review)
+    policy = verification.plan(a.gate, a.require_review, a.acceptance)
+    a.criteria = []
     target = a.review_of or a.correction_of
     prior = None
     if target:
@@ -317,6 +351,11 @@ def main(a, ready=None):
                     raise ValueError('configure --require-review before implementation')
                 verification.unchanged(prior, original)
                 a.expected_snapshot = original['snapshot']
+                if a.asserting:
+                    if 'acceptance' not in prior['verification_policy']:
+                        raise ValueError('that task was launched without --acceptance; use --review-of')
+                    a.criteria = prior['verification_policy']['acceptance']['criteria']
+                    a.title = a.title or 'Prove: ' + (prior.get('title') or out.name)
             else:
                 if registry.current(out)['acceptance_status'] != 'rejected':
                     raise ValueError('corrective work requires a rejected task')

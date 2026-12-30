@@ -3,6 +3,8 @@ import json
 import os
 import re
 import subprocess as sp
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import agents
@@ -45,17 +47,33 @@ observations concern the subject, not the quality of your response.
 '''
 
 
-def git(cwd, *args):
+def git(cwd, *args, timeout=None):
     return sp.run([tools.find('git') or 'git', '--no-optional-locks', '-C', cwd, *args], check=True,
-                  stdout=sp.PIPE, stderr=sp.DEVNULL).stdout
+                  stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=timeout).stdout
+
+
+@contextmanager
+def observe(cwd):
+    """Yield (root, git command). Outside a repository use a throwaway index that honors .gitignore."""
+    try:
+        root = Path(os.fsdecode(git(cwd, 'rev-parse', '--show-toplevel')).rstrip('\r\n'))
+    except sp.CalledProcessError:
+        root = None
+    if root:
+        yield root, lambda *args: git(root, *args)
+        return
+    with tempfile.TemporaryDirectory(prefix='delegate-git-') as scratch:
+        git(scratch, 'init', '-q', '.')
+        yield Path(cwd), lambda *args: git(cwd, '--git-dir', os.path.join(scratch, '.git'), '--work-tree', str(cwd), *args,
+                                             timeout=60)  # a huge plain folder must not stall the task
 
 
 def snapshot(cwd, out, phase):
     """Compare dirty entries, including further edits to already dirty files."""
     try:
-        raw = git(cwd, 'status', '--porcelain=v1', '-z', '--no-renames', '-uall')
-        root = Path(os.fsdecode(git(cwd, 'rev-parse', '--show-toplevel')).rstrip('\r\n'))
-    except (OSError, sp.CalledProcessError):
+        with observe(cwd) as (root, run):
+            raw = run('status', '--porcelain=v1', '-z', '--no-renames', '-uall')
+    except (OSError, sp.SubprocessError):
         return None
     changes = {}
     for entry in os.fsdecode(raw).split('\0'):
@@ -351,8 +369,44 @@ def assemble(out, state, rc, stop=None, files=None, error=None, home=None, redac
     return result
 
 
+RANK = {'confirmed': 0, 'weak': 1, 'unverified': 2, 'new': 2, 'contradicted': 3}
+
+
+def assertions(criteria, findings):
+    """One verdict per criterion. Silence is not proof, and the worst of several verdicts counts."""
+    verdicts = {}
+    for name, _ in criteria:
+        found = [f['verdict'] for f in findings if f['id'].casefold() == name.casefold()
+                 or re.fullmatch(re.escape(name) + r'-\d+', f['id'], re.I)]
+        worst = max(found, key=RANK.get, default='unverified')
+        verdicts[name] = 'unverified' if worst == 'new' else worst
+    return verdicts
+
+
+def clip(value, size):
+    return value if len(value) <= size else value[:size - 1] + '…'
+
+
+def digest(result):
+    """What the parent needs from an assertion session: verdicts, and details only where proof is open."""
+    keys = ('task_id', 'review_of', 'status', 'execution_status', 'acceptance_status', 'event', 'intervention',
+            'evidence_recorded', 'report_format', 'result_path', 'duration_seconds')
+    view = {k: result[k] for k in keys if result.get(k) is not None}
+    view.update(assertions=result['assertions'], summary=clip(result.get('summary', ''), 500), open=[
+        dict(id=f['id'], verdict=f['verdict'], description=clip(f['description'], 400),
+             evidence=[clip(e, 200) for e in f['evidence'][:2]])
+        for f in result.get('findings', []) if f['verdict'] != 'confirmed'][:12],
+        unresolved_issues=[clip(i, 200) for i in result.get('unresolved_issues', [])[:8]], digest=True)
+    return view
+
+
 def render(result):
     """Bound only CLI output. Registry readers and decisions always use the full report."""
+    if isinstance(result, dict) and isinstance(result.get('assertions'), dict):
+        result = digest(result)
+    elif isinstance(result, dict) and 'acceptance' in (result.get('verification_policy') or {}):
+        names = [name for name, _ in result['verification_policy']['acceptance']['criteria']]
+        result = dict(result, verification_policy=dict(result['verification_policy'], acceptance=names))
     encoded = json.dumps(result, separators=(',', ':'))  # ASCII, including escaped Unicode
     if (len(encoded) < INLINE_BYTES or not isinstance(result, dict) or not result.get('result_path')
             or result.get('truncated') is not False):

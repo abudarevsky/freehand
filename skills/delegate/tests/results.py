@@ -38,7 +38,7 @@ class Results(unittest.TestCase):
         findings[3]['evidence'] = []
         del findings[0]['recommended_correction']
         body = dict(summary='One gap', evidence=['spec.md:4'], findings=findings,
-                    artifacts=['build/check.txt'], deliverables=['review'], modified_files=['notes.md'],
+                    artifacts=['build/check.txt'], deliverables=['review'], modified_files=[],
                     verification=['check: exit 1'], unresolved_issues=['missing spec'], intervention='Which spec?')
         r = self.launch(body)
         self.assertFalse(r['truncated'])

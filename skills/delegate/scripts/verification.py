@@ -1,6 +1,7 @@
 """Parent-owned verification records. No model or child process assigns a decision."""
 import hashlib
 import os
+import re
 import stat
 import subprocess as sp
 import tempfile
@@ -15,9 +16,10 @@ import session
 def fingerprint(root):
     """Bind independent evidence to the actual tracked and non-ignored untracked contents."""
     try:
-        names = report.git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
-    except (OSError, sp.CalledProcessError):
-        raise ValueError('gate and review verification require a Git checkout') from None
+        with report.observe(root) as (_, run):
+            names = run('ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    except (OSError, sp.SubprocessError):
+        raise ValueError('gate and review verification need git and a folder it can list within a minute') from None
     digest = hashlib.sha256()
     for name in sorted(set(names.split(b'\0')) - {b''}):
         path = Path(root) / os.fsdecode(name)
@@ -41,8 +43,25 @@ def fingerprint(root):
     return digest.hexdigest()
 
 
-def plan(gate, review):
-    policy = {'require_review': review}
+def criteria(path):
+    """Parent-written criteria, one ID per line: `C1: observable outcome`. Indented lines continue it."""
+    found = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        match = re.match(r'(?:[-*]\s+|#+\s*)?(?:\*\*)?([A-Za-z]{1,8}-?\d{1,3})(?:\*\*)?\s*[:.)](?:\*\*)?\s+(\S.*)', line)
+        if match:
+            found.append([match[1], match[2].strip()])
+        elif found and line[:1].isspace() and line.strip():
+            found[-1][1] += ' ' + line.strip()
+    names = [name.casefold() for name, _ in found]
+    if not found or len(set(names)) != len(names) or len(found) > 60:
+        raise ValueError('acceptance file needs 1–60 lines with unique IDs, such as "C1: observable outcome"')
+    return found
+
+
+def plan(gate, review, acceptance=None):
+    policy = {'require_review': review or bool(acceptance)}
+    if acceptance:
+        policy['acceptance'] = {'criteria': criteria(acceptance.resolve(strict=True))}
     if gate:
         path = gate.resolve(strict=True)
         if not path.is_file():
@@ -129,14 +148,29 @@ def decide(out, meta, parent, decision, reason, review, checked=None):
         other = registry.lookup(review)
         reviewer = registry.metadata(other, parent)
         finding = registry.current(other)
-        if (reviewer.get('review_of') != out.name or not reviewer['read_only'] or
+        if (reviewer.get('review_of') != out.name or not (reviewer['read_only'] or reviewer.get('asserting')) or
                 finding['execution_status'] != 'completed' or not finding.get('session_id') or
                 finding['session_id'] == result.get('session_id') or finding.get('snapshot') != result.get('snapshot')):
             raise ValueError('expected a distinct completed review of this task and snapshot')
-        if decision == 'accepted' and (not finding.get('evidence_recorded') or finding.get('intervention') or
-                                       finding['unresolved_issues'] or finding['acceptance_status'] == 'rejected'):
-            raise ValueError('review has unresolved findings or lacks evidence')
+        verdicts = finding.get('assertions')
+        if decision == 'accepted':
+            if not finding.get('evidence_recorded') or finding.get('intervention') or finding['acceptance_status'] == 'rejected':
+                raise ValueError('review has unresolved findings or lacks evidence')
+            if 'acceptance' in policy and verdicts is None:
+                raise ValueError('acceptance criteria need proof: use run --assert ' + out.name)
+            unproven = [f'{name} {verdict}' for name, verdict in (verdicts or {}).items() if verdict != 'confirmed']
+            if verdicts is not None:  # problems found beyond the criteria also need the parent's judgment
+                unproven += [f"{f['id']} {f['verdict']}" for f in finding.get('findings', []) if f['verdict'] != 'confirmed'
+                             and re.sub(r'-\d+$', '', f['id']).casefold() not in {n.casefold() for n in verdicts}
+                             and f['id'].casefold() not in {n.casefold() for n in verdicts}]
+            if (unproven or finding['unresolved_issues']) and not checked:
+                raise ValueError('review has unresolved findings: ' + (', '.join(unproven) or 'see unresolved_issues')
+                                 + '; reject for correction, or settle each one yourself and pass --checked')
+            if unproven:
+                evidence['settled_by_parent'] = unproven
         evidence['review'] = review
+        if verdicts is not None:
+            evidence['assertions'] = verdicts
     result.update(acceptance_status=decision, decision=evidence)
     registry.publish(out, result)
     return registry.brief(result)
