@@ -1,6 +1,6 @@
 ---
 name: delegate-parallel
-description: Use when several independent read-only tasks with the same proven contract are each long to run and short to review, such as searching separate modules, checking extracted chapters against their source text or reviewing one frozen snapshot from different angles, and the user has declared parallel inference capacity. Not for work that follows a shared master plan.
+description: Use when several independent read-only tasks with the same proven contract are each long to run and short to review, such as inspecting separate inputs, checking finished outputs against their sources or reviewing one frozen snapshot from different angles, and the user has declared parallel inference capacity. Not for work that follows a shared master plan.
 ---
 
 # Pilot, then fan out
@@ -21,9 +21,9 @@ State in one line why each holds. If you cannot, use `delegate`.
 3. **Known in advance.** Every contract and its acceptance criteria can be written now.
 4. **Read-only.** No edits, builds, tests or shared mutable resources. Workers can only
    read text files inside the checkout with `cat`, `head`, `grep` and similar. They
-   cannot run scripts or PDF/OCR tools, read `/tmp` or write result files. To extract
-   chapters **into files**, run `delegate` sequentially; then checking each finished
-   chapter against text saved in the checkout can fan out.
+   cannot run scripts or converters, read outside the checkout or write result files.
+   Work that produces files runs sequentially through `delegate`; checking the
+   finished outputs can then fan out.
 5. **Cheap to review.** Each report is judged on its own, without reconciling
    overlapping claims.
 6. **Capacity.** The user declared it, and each worker keeps the model, effort and
@@ -54,7 +54,7 @@ is required; if a launch reports it missing, tell the user before doing the work
    ```bash
    /absolute/skills/delegate/scripts/delegate.sh fan-out --pilot PILOT_ID \
      --cwd /absolute/project --wait-timeout 7200 \
-     --task-file /absolute/chapter-02.md --task-file /absolute/chapter-03.md
+     --task-file /absolute/item-02.md --task-file /absolute/item-03.md
    ```
 
 3. **Review each** report against the same criteria (`result ID`), then `decide` it.

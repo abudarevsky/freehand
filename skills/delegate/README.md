@@ -60,7 +60,7 @@ Without a custom agent, select [batch](types/batch.md) for related operations th
 
 ### Lifecycle and recovery
 
-Freehand 0.1.6 `runtime/agent.py:tool_bash` allows 1–86400 seconds per invocation and kills the tool process group at the outer timeout. Its hook events do not provide a parent suspend/resume interface. The DBExplorer post-wait cache misses were correlated with repeated waits; the cause and any reduction in provider billing have **not** been established.
+Freehand 0.1.6 `runtime/agent.py:tool_bash` allows 1–86400 seconds per invocation and kills the tool process group at the outer timeout. Its hook events do not provide a parent suspend/resume interface. Post-wait cache misses observed in one project were correlated with repeated waits; the cause and any reduction in provider billing have **not** been established.
 
 - **Preferred:** `run` detaches the existing launcher, acknowledges after locking and registration and blocks on the worker process. Parent inference sees one compact return, never progress, logs or heartbeats. `--wait-timeout` is a decision deadline after startup (default 82800 seconds). Leave setup and teardown margin under the enclosing tool limit. A `wait_deadline` event (exit 7) **does not stop the worker**. Do not routinely use short deadlines.
 - `--timeout` on a launch sets a hard Freehand execution deadline (0, the default, is unlimited). `timed_out` means the worker stopped execution. A blocked worker instead finishes its report with an optional `intervention` question; this ends the session rather than pausing a live model. Resolve the decision in the parent; follow up only if useful. There is no automatic continuation.
