@@ -19,6 +19,7 @@ class Installation(unittest.TestCase):
         self.env = dict(os.environ, FREEHAND_HOME=str(self.home), FREEHAND_SESSION='',
                         FREEHAND_BIN=str(ROOT / 'tests/mock/freehand-mock.sh'))
         self.env.pop('DELEGATE_PYTHON', None)
+        self.env.pop('DELEGATE_MAX_PARALLEL', None)
         self.target = self.home / 'skills/delegate'
 
     def install(self, *args, success=True):
@@ -56,6 +57,17 @@ class Installation(unittest.TestCase):
         (self.target / 'SKILL.md').write_text('custom')
         self.assertIn('refusing to overwrite', self.install(success=False).stderr)
         self.assertEqual((self.target / 'SKILL.md').read_text(), 'custom')
+
+    def test_parallel_limit_from_environment(self):
+        saved = self.home / 'delegate/parallel.json'
+        self.env['DELEGATE_MAX_PARALLEL'] = '99'
+        self.assertIn('integer from 1 to 8', self.install(success=False).stderr)
+        self.assertFalse(self.target.exists())
+        self.env['DELEGATE_MAX_PARALLEL'] = '3'
+        self.install('--check')
+        self.assertFalse(saved.exists())
+        self.install()
+        self.assertEqual(json.loads(saved.read_text()), {'max_parallel': 3})
 
     def test_project(self):
         self.install('--project', self.root)

@@ -6,7 +6,17 @@ Independent read-only tasks can optionally run a few at a time through the compa
 
 ## Install
 
-From the `delegate/` source directory:
+With Node 16+ (Python and Freehand are still required):
+
+```bash
+npx github:abudarevsky/freehand --check                  # probe only
+npx github:abudarevsky/freehand                          # install both skills
+DELEGATE_MAX_PARALLEL=2 npx github:abudarevsky/freehand  # also save the parallel limit
+```
+
+The installer options below work with `npx` too. It does not overwrite an installed skill; move the old one aside to upgrade. `DELEGATE_MAX_PARALLEL` set at runtime overrides the saved limit.
+
+Or, from the `delegate/` source directory:
 
 ```bash
 ./install.sh --check                       # probe without installing

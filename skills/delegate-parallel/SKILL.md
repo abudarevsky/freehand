@@ -28,14 +28,13 @@ State in one line why each holds. If you cannot, use `delegate`.
 
 ## Enable
 
-The user, not the model, declares capacity in
-`${FREEHAND_HOME:-$HOME/.freehand}/delegate/parallel.json`:
+The user, not the model, declares capacity, from 1 (off, the default) to 8:
 
-```json
-{"max_parallel": 2}
-```
+- **Globally:** export `DELEGATE_MAX_PARALLEL=2` in the environment that starts Freehand.
+- **At installation:** `DELEGATE_MAX_PARALLEL=2 npx github:abudarevsky/freehand` saves it to
+  `${FREEHAND_HOME:-$HOME/.freehand}/delegate/parallel.json` as `{"max_parallel": 2}`.
 
-A missing file or `1` means off (maximum 8). Do not create or raise it yourself. A
+The variable overrides the file. Do not set or raise either yourself. A
 server that accepts concurrent requests may only queue them, or give each less
 context. The `pre_bash` guard from [delegate installation](../delegate/README.md)
 is required. Not supported on Windows.

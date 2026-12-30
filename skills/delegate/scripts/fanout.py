@@ -11,10 +11,20 @@ import session
 import worker
 
 CAP = 8
+VARIABLE = 'DELEGATE_MAX_PARALLEL'
+
+
+def declared(text):
+    """Parse the environment form of the limit."""
+    if not text.isdecimal() or not 1 <= int(text) <= CAP:
+        raise ValueError(f'{VARIABLE} must be an integer from 1 to {CAP}')
+    return int(text)
 
 
 def limit():
     """Capacity is declared by the user, never probed: a server may only queue requests."""
+    if os.getenv(VARIABLE):
+        return declared(os.environ[VARIABLE])
     path = registry.home() / 'parallel.json'
     if not path.is_file():
         return 1
@@ -63,7 +73,7 @@ def main(argv):
         return 3
     slots = limit()
     if slots < 2:
-        raise ValueError(f'parallel mode is off; set max_parallel in {registry.home() / "parallel.json"} '
+        raise ValueError(f'parallel mode is off; set {VARIABLE} or max_parallel in {registry.home() / "parallel.json"} '
                          'or run the tasks one at a time')
     if args.wait_timeout <= 0:
         p.error('invalid timeout')

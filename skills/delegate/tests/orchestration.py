@@ -81,6 +81,10 @@ class Workflow(unittest.TestCase):
         self.assertIn('accepted read-only pilot', refused['reason'])
         self.assertEqual(len(refused['not_started']), 3)
         self.decide(pilot)
+        with patch.dict(self.env, DELEGATE_MAX_PARALLEL='1'):
+            self.assertIn('is off', self.call('fan-out', '--pilot', pilot, *files, *role, rc=2))
+        with patch.dict(self.env, DELEGATE_MAX_PARALLEL='many'):
+            self.assertIn('integer from 1 to 8', self.call('fan-out', '--pilot', pilot, *files, *role, rc=2))
         r = self.call('fan-out', '--pilot', pilot, *files, *role)
         self.assertEqual((r['event'], len(r['finished']), r['not_started']), ('completed', 3, []))
         self.assertEqual({x['status'] for x in r['finished']}, {'completed'})

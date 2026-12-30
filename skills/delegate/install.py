@@ -11,6 +11,8 @@ if sys.version_info < (3, 9):
     sys.exit('delegate: Python 3.9+ required')
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import fanout
+import registry
 import tools
 
 
@@ -119,6 +121,14 @@ def install_parallel(target):
     shutil.copytree(source, dest)
 
 
+def save_limit(workers):
+    """Persist the value given at installation; it applies to every install of this user."""
+    path = registry.home() / 'parallel.json'
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    registry.atomic(path, {'max_parallel': workers})
+    print(f'Parallel workers: {workers}, saved in {path}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     choice = parser.add_mutually_exclusive_group()
@@ -127,6 +137,8 @@ def main():
     parser.add_argument('--check', action='store_true', help='probe only, without installing')
     parser.add_argument('--with-yaml', action='store_true', help='install optional PyYAML into this skill only')
     args = parser.parse_args()
+    requested = os.getenv(fanout.VARIABLE)
+    workers = fanout.declared(requested) if requested else None  # reject before installing
     paths = detect()
     home = args.project / '.freehand' if args.project else Path(os.getenv('FREEHAND_HOME') or Path.home() / '.freehand')
     target = (args.dest or home / 'skills/delegate').absolute()
@@ -150,6 +162,8 @@ def main():
             configure(staged, paths, args.with_yaml)
             staged.rename(target)
     install_parallel(target)
+    if workers:
+        save_limit(workers)
     print_formats(paths, target)
     print(f'Configured {target}. Verify with freehand skills, then open a fresh conversation.')
 
