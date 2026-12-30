@@ -72,7 +72,8 @@ run --task "MOCK_SLEEP now" --cwd "$WORK" --timeout 3
 check "timeout exits 4" test "$RC" -eq 4
 RESULT_TO="$(latest_result)"
 check "timeout status reported" bash -c "grep -q '\"status\": \"timed_out\"' '$RESULT_TO'"
-check "no mock sleep left" bash -c "! kill -0 $(cat "$WORK/sleep.pid") 2>/dev/null"
+# A killed orphan can linger as a zombie until init reaps it; only a live process is a leak.
+check "no mock sleep left" bash -c "! ps -o stat= -p $(cat "$WORK/sleep.pid") | grep -qv '^Z'"
 
 # 6. recursion prevention
 run --task "nested?" --cwd "$WORK" --timeout 30

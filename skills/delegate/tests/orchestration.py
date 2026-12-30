@@ -65,6 +65,41 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.call('wait', id, rc=5)['acceptance_status'], 'unverified')
         self.decide(id, rc=2)
 
+    def test_fan_out(self):
+        role = ('--freehand-bin', MOCK, '--cwd', self.repo)
+        with patch.dict(self.env, FREEHAND_HOME=str(self.home)):
+            sp.run([D.parent / 'python.sh', D.parent / 'hook.py', 'install'], env=self.env, check=True,
+                   capture_output=True)
+        pilot = self.launch('--read-only')['task_id']
+        files = []
+        for i in range(3):
+            files += ['--task-file', self.root / f'item{i}.md']
+            (self.root / f'item{i}.md').write_text(f'Inspect item {i}')
+        self.assertIn('is off', self.call('fan-out', '--pilot', pilot, *files, *role, rc=2))
+        (self.home / 'delegate/parallel.json').write_text('{"max_parallel": 2}')
+        refused = self.call('fan-out', '--pilot', pilot, *files, *role, rc=1)
+        self.assertIn('accepted read-only pilot', refused['reason'])
+        self.assertEqual(len(refused['not_started']), 3)
+        self.decide(pilot)
+        r = self.call('fan-out', '--pilot', pilot, *files, *role)
+        self.assertEqual((r['event'], len(r['finished']), r['not_started']), ('completed', 3, []))
+        self.assertEqual({x['status'] for x in r['finished']}, {'completed'})
+        # Slow workers really overlap, and a normal run cannot start beside them.
+        for i in range(3):
+            (self.root / f'item{i}.md').write_text(f'MOCK_SLEEP {i}')
+        r = self.call('fan-out', '--pilot', pilot, '--wait-timeout', '4', *files, *role, rc=7)
+        try:
+            self.assertEqual((len(r['running']), len(r['not_started'])), (2, 1))
+            self.assertIn('already in use', self.launch(rc=6))
+        finally:
+            for item in r['running']:
+                self.call('cancel', item['task_id'])
+        # One bad report stops the queue.
+        for i in range(3):
+            (self.root / f'item{i}.md').write_text(f'MOCK_FAIL {i}')
+        r = self.call('fan-out', '--pilot', pilot, *files, *role, rc=1)
+        self.assertEqual((r['event'], len(r['not_started'])), ('stopped', 1))
+
     def test_waiter_loss_and_recovery(self):
         p = sp.Popen([D, 'run', '--freehand-bin', MOCK, '--cwd', self.repo, '--output-dir', self.root / 'out',
                       '--task', 'MOCK_SLEEP', '--timeout', '30'], stdout=sp.PIPE, env=self.env)

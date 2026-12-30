@@ -109,6 +109,16 @@ def print_formats(paths, target):
     print('Agents: JSON' + (', Markdown/YAML' if yaml else ' only (use --with-yaml for Markdown/YAML)'))
 
 
+def install_parallel(target):
+    """The companion skill is instructions only; it runs the scripts of its sibling."""
+    source = ROOT.with_name('delegate-parallel')
+    dest = target.with_name('delegate-parallel')
+    if target.name != 'delegate' or not source.is_dir() or dest.exists() or dest.is_symlink():
+        print('delegate-parallel: not installed (needs a sibling source and a free "delegate" sibling)')
+        return
+    shutil.copytree(source, dest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     choice = parser.add_mutually_exclusive_group()
@@ -139,6 +149,7 @@ def main():
                 shutil.copytree(ROOT / name, staged / name, ignore=shutil.ignore_patterns('.runtime', '__pycache__'))
             configure(staged, paths, args.with_yaml)
             staged.rename(target)
+    install_parallel(target)
     print_formats(paths, target)
     print(f'Configured {target}. Verify with freehand skills, then open a fresh conversation.')
 

@@ -2,6 +2,8 @@
 
 One outcome per fresh Freehand session. `run` starts one detached worker and waits for an actionable event in the same call. Freehand handles reasoning and tools; this skill manages the task record, deadlines, guard, evidence and explicit **parent** decision. No scheduler, parallel session orchestration, forks, automatic retries or model-driven waiting.
 
+Independent read-only tasks can optionally run a few at a time through the companion [delegate-parallel](../delegate-parallel/SKILL.md) skill. It is off unless the user declares capacity, and needs an accepted pilot.
+
 ## Install
 
 From the `delegate/` source directory:
@@ -172,6 +174,11 @@ exclude:
 Policy references resolve relative to the agent file. Patterns are positive `.gitignore` patterns relative to the checkout root (outside Git, `--cwd`). An omitted `include` permits all; `include: []` permits nothing. Omitted or empty `exclude` removes nothing. Exclusions always win. `{}` permits all. Quote leading `*` in YAML. Use the separate lists, not `!` negation, `#` comment patterns or `..` traversal. Git `check-ignore` evaluates isolated rules independent of project ignores.
 
 ### What Freehand and the hook check
+
+- With `include` or `exclude` rules, commands that reach into directories (`grep -r`, `rg`, `diff`, `cp -r`, `mv`, `rm -r`) are allowed only if **every file inside** is permitted. Directory links and trees over 20000 files are refused.
+- `exclude` ignores letter case, so `.ENV` cannot open `.env` on macOS or Windows. `include` stays case-sensitive.
+- Guarded utilities and redirects cannot write to the delegate skill directories. Build and test runners execute arbitrary code, so this does not contain them.
+- A quoted `grep`/`rg` search pattern may contain regex characters. Paths still must be literal.
 
 Verified against Freehand 0.1.6 `hooks.py` (`configured`, `attach`, `run_event`), `ui.run_headless` and `runtime/agent.py:tool_bash`. `pre_bash` accepts shell commands or objects like `{"command":"...","timeout_s":10}`. Freehand runs the hooks in order, in the session working directory, with a JSON stdin event:
 

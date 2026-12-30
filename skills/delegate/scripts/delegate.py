@@ -1,4 +1,4 @@
-"""One Freehand task. Commands: run, start, list, status, wait, cancel, result, gate, decide, check-access."""
+"""Freehand tasks. Commands: run, start, fan-out, list, status, wait, cancel, result, gate, decide, check-access."""
 import argparse
 import os
 import re
@@ -7,10 +7,11 @@ import subprocess as sp
 import sys
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import agents
+import fanout
 import hook
 import report
 import registry
@@ -53,6 +54,7 @@ def parse(argv):
     follow.add_argument('--review-of', metavar='ID', help='guarded read-only review of the actual checkout')
     follow.add_argument('--correction-of', metavar='ID', help='correct rejected work, preserving verification requirements')
     p.add_argument('--require-review', action='store_true')
+    p.add_argument('--parallel-pilot', metavar='ID', help=argparse.SUPPRESS)  # set by fan-out
     p.add_argument('--gate', type=Path, help='trusted parent-run Bash gate file to pin before execution')
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument('--task')
@@ -76,6 +78,9 @@ def parse(argv):
             p.error('follow-up must use the original checkout and verification requirements')
         if args.review_of:
             args.read_only = True
+    if args.parallel_pilot and (not args.read_only or args.review_of or args.correction_of or args.gate
+                                or args.require_review or args.isolation != 'context'):
+        p.error('parallel tasks are independent read-only tasks, without follow-up, gate or worktree')
     if args.timeout < 0 or getattr(args, 'wait_timeout', 1) <= 0:
         p.error('invalid timeout')
     return args
@@ -209,6 +214,34 @@ def run(a, parent, cwd, root, policy, ready):
         return result
 
 
+@contextmanager
+def reserve(parent, root, pilot, output_dir):
+    """One writer-capable task alone, or several read-only tasks up to the declared limit."""
+    identity = 'parent:' + (parent or 'standalone')
+    if not pilot:
+        with session.exclusive(identity), session.exclusive(root):
+            yield
+        return
+    out = registry.lookup(pilot, output_dir)
+    meta = registry.metadata(out, parent)
+    if (registry.current(out)['acceptance_status'] != 'accepted' or not meta.get('read_only')
+            or meta['checkout'] != str(root)):
+        raise ValueError('fan-out needs an accepted read-only pilot from this checkout')
+    with session.exclusive(identity, shared=True), session.exclusive(root, shared=True):
+        for slot in range(fanout.limit()):
+            lock = session.exclusive(f'slot:{identity}:{slot}')
+            try:
+                lock.__enter__()
+            except session.Busy:
+                continue
+            try:
+                yield
+            finally:
+                lock.__exit__(None, None, None)
+            return
+        raise session.Busy('all parallel slots are in use')
+
+
 def manage(a, parent):
     if a.cmd == 'list':
         return registry.recent(parent, a.limit), 0
@@ -258,34 +291,36 @@ def main(a, ready=None):
         result, rc = manage(a, parent)
         print(report.render(result))
         return rc
-    with session.exclusive('parent:' + (parent or 'standalone')):
-        policy = verification.plan(a.gate, a.require_review)
-        target = a.review_of or a.correction_of
+    policy = verification.plan(a.gate, a.require_review)
+    target = a.review_of or a.correction_of
+    prior = None
+    if target:
+        out = registry.lookup(target, a.output_dir)
+        prior = registry.metadata(out, parent)
+        if 'verification_policy' not in prior:
+            raise ValueError('legacy tasks cannot authorize follow-up work')
+        a.cwd = Path(prior['cwd'])
+    cwd = a.cwd.resolve(strict=True)
+    if not cwd.is_dir():
+        raise ValueError('invalid working directory')
+    root = project(cwd)
+    if a.parallel_pilot and a.output_dir.resolve().is_relative_to(root):
+        raise ValueError('use an output directory outside the checkout for parallel tasks')
+    with reserve(parent, root, a.parallel_pilot, a.output_dir):
         if target:
-            out = registry.lookup(target, a.output_dir)
-            prior = registry.metadata(out, parent)
-            if 'verification_policy' not in prior:
-                raise ValueError('legacy tasks cannot authorize follow-up work')
-            a.cwd = Path(prior['cwd'])
-        cwd = a.cwd.resolve(strict=True)
-        if not cwd.is_dir():
-            raise ValueError('invalid working directory')
-        root = project(cwd)
-        with session.exclusive(root):
-            if target:
-                if str(root) != prior['checkout'] or prior.get('review_of'):
-                    raise ValueError('expected original implementation checkout')
-                if a.review_of:
-                    original = verification.pending(out)
-                    if not original.get('snapshot'):
-                        raise ValueError('configure --require-review before implementation')
-                    verification.unchanged(prior, original)
-                    a.expected_snapshot = original['snapshot']
-                else:
-                    if registry.current(out)['acceptance_status'] != 'rejected':
-                        raise ValueError('corrective work requires a rejected task')
-                    policy = prior['verification_policy']
-            result = run(a, parent, cwd, root, policy, ready)
+            if str(root) != prior['checkout'] or prior.get('review_of'):
+                raise ValueError('expected original implementation checkout')
+            if a.review_of:
+                original = verification.pending(out)
+                if not original.get('snapshot'):
+                    raise ValueError('configure --require-review before implementation')
+                verification.unchanged(prior, original)
+                a.expected_snapshot = original['snapshot']
+            else:
+                if registry.current(out)['acceptance_status'] != 'rejected':
+                    raise ValueError('corrective work requires a rejected task')
+                policy = prior['verification_policy']
+        result = run(a, parent, cwd, root, policy, ready)
     if not ready:
         print(report.render(result))
     return code(result)
@@ -293,7 +328,8 @@ def main(a, ready=None):
 
 if __name__ == '__main__':
     try:
-        sys.exit(main(parse(sys.argv[1:])))
+        argv = sys.argv[1:]
+        sys.exit(fanout.main(argv[1:]) if argv[:1] == ['fan-out'] else main(parse(argv)))
     except KeyboardInterrupt:
         sys.exit('delegate: interrupted; detached work may still be running. Use list before retrying.')
     except session.Busy as exc:

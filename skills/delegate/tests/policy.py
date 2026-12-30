@@ -97,6 +97,47 @@ class Policies(unittest.TestCase):
         example = (ROOT / 'types/batch.md').read_text().split('```bash')[1].split('```')[0]
         self.allow(example.replace('check_a', 'cat src/a', 1).replace('check_b', 'cat tests/b', 1))
 
+    def test_recursion_respects_rules(self):
+        rules = {'exclude': ['**/.env*', 'secrets/']}
+        (self.root / 'src/.env').write_text('x')
+        (self.root / 'tests/ok').write_text('x')
+        self.deny('grep -r x .', 'grep -r x', 'grep -R x src', 'rg x', 'rg x src', 'diff -r src tests',
+                  'diff tests src', 'cp -r src build/copy', 'cp -a src build/copy', 'mv src moved',
+                  'rm -r src', 'cd src && grep -r x', policy=rules)
+        self.allow('grep -r x tests; rg x tests; cp -r tests build/copy', policy=rules)
+        (self.root / 'src/.env').unlink()
+        (self.root / 'src/secrets/key').write_text('x')
+        self.deny('grep -r x src', policy=rules)
+        self.allow('grep -r x .', policy={})
+        (self.root / 'tests/away').symlink_to(self.base)
+        self.deny('grep -R x tests', policy=rules)
+
+    def test_recursive_copy_destination(self):
+        (self.root / 'tests/key').write_text('x')
+        self.deny('cp -r tests build/copy', policy={'exclude': ['build/**/key']})
+
+    def test_skill_is_not_writable(self):
+        skill = self.root / '.freehand/skills/delegate'
+        (skill / 'scripts').mkdir(parents=True)
+        (skill / 'scripts/hook.py').write_text('x')
+        (self.root / 'src/hook.py').write_text('x')
+        (self.root / 'src/link').symlink_to(skill)
+        name = '.freehand/skills/delegate/scripts/hook.py'
+        with patch.object(guard, 'SKILL', skill):
+            self.deny('cp src/hook.py ' + name, 'echo x >' + name, 'cat src/a | tee ' + name,
+                      'touch src/link/new', 'rm ' + name, 'rm -rf .freehand', 'mv .freehand old',
+                      'cp src/hook.py .freehand/skills/delegate/scripts', policy={})
+            self.allow('cat ' + name + '; touch src/new; cp src/hook.py .', policy={})
+
+    def test_exclusions_ignore_case(self):
+        self.deny('cat src/.ENV', 'cat src/Secrets/key', 'cat src/Credentials.JSON')
+        self.deny('cat SRC/a', policy={'include': ['src/**']})
+
+    def test_quoted_search_patterns(self):
+        self.allow("""grep -n 'def .*(' src/a; grep -n 'x$' src/a; rg 'a\\[0' src; grep -n -- '-{2}' src/a; grep "a*b?" src/a""")
+        self.deny('grep -n x* src/a', 'grep "$HOME" src/a', 'grep -n x "src/*"', "cat 'src/*'",
+                  "grep 'x' src/.env", "grep -r '.*' .")
+
     def test_indeterminate(self):
         self.deny('cat "$FILE"', 'touch "$(pwd)/src/a"', 'cat src/*', 'cat src/{a,b}', 'cd ~',
                   'cat <(cat src/a)', 'echo hi >$log', 'bash -c "cat src/.env"', 'eval echo',

@@ -168,5 +168,15 @@ class Results(unittest.TestCase):
                 self.assertEqual((r['findings'], r['artifacts']), ([], []))
 
 
+class Redaction(unittest.TestCase):
+    def test_only_plausible_secrets_are_redacted(self):
+        import session
+        env = dict(MAX_THINKING_TOKENS='1', TOKEN_LIMIT='4096000', SECRET_MODE='off',
+                   API_TOKEN='abcdef-123456', CUSTOM='k1')
+        line = b'{"schema":1,"limit":4096000,"mode":"off"}'
+        self.assertEqual(session.redactor(env, None)(line), line)
+        self.assertEqual(session.redactor(env, 'CUSTOM')(b'abcdef-123456 k1'), b'[REDACTED] [REDACTED]')
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

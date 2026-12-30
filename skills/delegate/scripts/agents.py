@@ -146,24 +146,25 @@ def denied(policy, paths):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
     with tempfile.TemporaryDirectory() as tmp:
-        git = [tools.find('git') or 'git', '-C', tmp, '-c', 'core.excludesFile=' + os.devnull,
-               '-c', 'core.ignorecase=false']
+        git = [tools.find('git') or 'git', '-C', tmp, '-c', 'core.excludesFile=' + os.devnull]
         sp.run([*git, 'init', '-q', '--template='], check=True, stderr=sp.PIPE, env=env)
         rules = Path(tmp) / '.git/info/exclude'
         rules.parent.mkdir(exist_ok=True)
 
-        def matches(patterns):
+        def matches(patterns, ignorecase=False):
             if not patterns:
                 return set()
             rules.write_text('\n'.join(patterns) + '\n', encoding='utf-8')
-            p = sp.run([*git, 'check-ignore', '--no-index', '-z', '--stdin'],
+            case = ['-c', 'core.ignorecase=' + ('true' if ignorecase else 'false')]
+            p = sp.run([*git, *case, 'check-ignore', '--no-index', '-z', '--stdin'],
                        input=payload, capture_output=True, env=env)
             if p.returncode not in (0, 1) or p.stderr:
                 raise ValueError('Git could not evaluate path policy')
             return {os.fsdecode(name) for name in p.stdout.split(b'\0') if name}
 
         included = matches(policy['include']) if 'include' in policy else names
-        return (names - included) | matches(policy.get('exclude'))
+        # Exclusions ignore case: on macOS and Windows, .ENV opens .env.
+        return (names - included) | matches(policy.get('exclude'), ignorecase=True)
 
 
 def physical(path):

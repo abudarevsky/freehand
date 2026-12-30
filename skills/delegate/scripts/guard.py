@@ -1,10 +1,33 @@
 """Conservative static checks on a whole Bash invocation. Never execute its text."""
+import os
 import re
 import sys
 from pathlib import Path
 
 import agents
 import tools
+
+
+# The guard, its parser and the launcher. A delegate must never rewrite them.
+SKILL = Path(__file__).resolve().parents[1]
+TREE_LIMIT = 20000
+
+
+def recursive(name, args):
+    """Whether this command reads, copies or removes what is inside a directory operand."""
+    flags = set()
+    for arg in args:
+        if arg == '--':
+            break
+        if arg.startswith('-'):
+            flags.update(arg[1:])
+    if name == 'grep':
+        return bool(flags & set('rR'))
+    if name == 'cp':
+        return bool(flags & set('aRr'))
+    if name == 'rm':
+        return bool(flags & set('Rr'))
+    return name in ('rg', 'diff', 'mv')
 
 
 def parser():
@@ -51,7 +74,7 @@ def operands(name, args):
             result.append(arg)
     if name in ('grep', 'rg'):
         result = result[1:]  # pattern, not a path
-    if not result and name in ('ls', 'du', 'rg'):
+    if not result and (name in ('ls', 'du', 'rg') or name == 'grep' and recursive(name, args)):
         result = ['.']
     return result
 
@@ -84,7 +107,9 @@ def native(name, args):
 
 
 class Inspection:
-    def __init__(self, source, root, read_only):
+    def __init__(self, source, root, read_only, restricted=False):
+        self.restricted = restricted
+        self.entries = 0
         self.read_only = read_only
         self.source = source
         self.root = root
@@ -97,8 +122,35 @@ class Inspection:
         self.paths.update(names)
         return logical
 
-    def literal(self, word, status=False):
+    def writable(self, cwd, path, tree=False):
+        """Refuse changes to this skill; tree also covers removing or moving a parent of it."""
+        for target in (Path(os.path.abspath(cwd / path)), agents.physical(cwd / path)):
+            for skill in (SKILL, SKILL.with_name(SKILL.name + '-parallel')):
+                if target == skill or skill in target.parents or tree and target in skill.parents:
+                    raise ValueError('access denied: the delegate skills and their guard are not writable')
+
+    def tree(self, top):
+        """Every file a recursive command could reach, checked like a named operand."""
+        def fail(error):
+            raise ValueError('cannot inspect directory; name files instead')
+
+        for folder, dirs, files in os.walk(top, onerror=fail):
+            links = [d for d in dirs if (Path(folder) / d).is_symlink()]
+            if links:
+                raise ValueError('directory contains a directory link; name files instead')
+            for entry in files:
+                self.entries += 1
+                if self.entries > TREE_LIMIT:
+                    raise ValueError('directory too large to verify; narrow the path')
+                path = Path(folder) / entry
+                self.path(path.parent, path.name)
+                yield path.relative_to(top)
+
+    def literal(self, word, status=False, pattern=False):
         raw = self.source[slice(*word.pos)]
+        # A quoted search pattern is never expanded by Bash and never names a file.
+        if pattern and re.fullmatch('\'[^\']*\'|"[^"$`\\\\!]*"', raw):
+            return raw[1:-1]
         # Only non-path arguments of wait/printf/echo/exit may use simple
         # variables. This keeps PID/exit-code collection in one invocation.
         if status and re.fullmatch(r'"?\$(?:[!?]|[a-zA-Z_]\w*)"?', raw):
@@ -115,7 +167,10 @@ class Inspection:
             raise ValueError('read-only review: file output is prohibited')
         if node.type not in ('<', '>', '>>', '>|', '<>', '&>', '&>>', '>&') or getattr(node.output, 'kind', '') != 'word':
             raise ValueError('unsupported redirection; use literal input and output filenames')
-        self.path(cwd, self.literal(node.output))
+        target = self.literal(node.output)
+        self.path(cwd, target)
+        if node.type != '<':
+            self.writable(cwd, target)
 
     def simple(self, node, cwd):
         words = []
@@ -130,7 +185,18 @@ class Inspection:
         if not words:
             return cwd
         name = '[' if self.source[slice(*words[0].pos)] == '[' else self.literal(words[0])
-        args = [self.literal(w, name in ('wait', 'printf', 'echo', 'exit')) for w in words[1:]]
+        search = None
+        if name in ('grep', 'rg'):
+            options = True
+            for i, word in enumerate(words[1:]):
+                raw = self.source[slice(*word.pos)]
+                if options and raw == '--':
+                    options = False
+                elif not (options and word.word.startswith('-') and word.word != '-'):
+                    search = i
+                    break
+        args = [self.literal(w, name in ('wait', 'printf', 'echo', 'exit'), pattern=i == search)
+                for i, w in enumerate(words[1:])]
         if self.read_only and name in ('cp', 'mv', 'mkdir', 'rm', 'rmdir', 'tee', 'touch',
                                        'ctest', 'cmake', 'make', 'pytest'):
             raise ValueError('read-only review: writes and build/test runners are prohibited')
@@ -163,9 +229,26 @@ class Inspection:
         else:
             raise ValueError('unverified command ' + repr(name) + '; use a supported utility with literal paths')
         paths = [self.path(cwd, f, directory=name == 'mkdir') for f in files]
-        if name in ('cp', 'mv') and paths and paths[-1].is_dir():
-            for source in paths[:-1]:
-                self.path(paths[-1], source.name)  # implicit destination basename
+        copying = name in ('cp', 'mv') and len(paths) > 1
+        if name in ('mkdir', 'rm', 'rmdir', 'tee', 'touch', 'mv'):
+            for path in paths:
+                self.writable(cwd, path, tree=name in ('rm', 'mv'))
+        if copying:
+            self.writable(cwd, paths[-1])
+            if paths[-1].is_dir():
+                for source in paths[:-1]:
+                    self.path(paths[-1], source.name)  # implicit destination basename
+                    self.writable(paths[-1], source.name)
+        # Without path rules only the protected skill matters, which was checked above.
+        if (self.restricted or name in ('cp', 'mv')) and recursive(name, args):
+            for i, top in enumerate(paths):
+                if not top.is_dir() or copying and i == len(paths) - 1:
+                    continue
+                for relative in self.tree(top):
+                    if copying:  # the names that will appear at the destination
+                        for base in (paths[-1], paths[-1] / top.name):
+                            self.writable(base, relative)
+                            self.path(base.parent, str(Path(base.name) / relative))
         return cwd
 
     def walk(self, node, dirs):
@@ -222,7 +305,8 @@ def validate(source, cwd, root, policy, read_only=False):
         raise ValueError('cannot parse Bash safely; use simple commands with literal paths') from None
     if not nodes:
         raise ValueError('no Bash command to validate')
-    check = Inspection(source, root, read_only)
+    restricted = bool(policy) and bool('include' in policy or policy.get('exclude'))
+    check = Inspection(source, root, read_only, restricted)
     dirs = {cwd}
     for node in nodes:
         ok, fail = check.walk(node, dirs)

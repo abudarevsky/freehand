@@ -19,20 +19,22 @@ class Busy(Exception):
 
 
 @contextmanager
-def exclusive(identity):
-    """Reject accidental overlap immediately, including read-only requests."""
+def exclusive(identity, *, shared=False):
+    """Reject accidental overlap immediately. Only declared parallel readers share a lock."""
     locks = Path(os.getenv('FREEHAND_HOME') or Path.home() / '.freehand') / 'delegate/locks'
     locks.mkdir(parents=True, mode=0o700, exist_ok=True)
     key = hashlib.sha256(os.fsencode(identity)).hexdigest()
     with (locks / key).open('a+b') as handle:
         try:
             if os.name == 'nt':
+                if shared:
+                    raise ValueError('parallel mode is not supported on Windows')
                 import msvcrt
                 handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         except OSError as exc:
             raise Busy('parent or project already in use, or lock unavailable; do not overlap delegations') from exc
         yield
@@ -74,7 +76,10 @@ def stop(proc):
 def redactor(env, key_name):
     secrets = set()
     for name, value in env.items():
-        if value and (name == key_name or re.search(r'(API_?KEY|PASSWORD|SECRET|TOKEN|CREDENTIAL)', name, re.I)):
+        # Short or numeric values (MAX_TOKENS=1) would rewrite the event stream itself.
+        named = (re.search(r'(API_?KEY|PASSWORD|SECRET|TOKEN|CREDENTIALS?)(_|$)', name, re.I)
+                 and len(value) >= 6 and not value.isdigit())
+        if value and (name == key_name or named):
             secrets.update((value.encode(), json.dumps(value)[1:-1].encode()))
     secrets = sorted(secrets, key=len, reverse=True)
     key_pattern = re.compile(rb'\bsk-[a-zA-Z0-9_-]{18,}')
