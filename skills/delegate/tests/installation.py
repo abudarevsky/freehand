@@ -22,8 +22,8 @@ class Installation(unittest.TestCase):
         self.env.pop('DELEGATE_MAX_PARALLEL', None)
         self.target = self.home / 'skills/delegate'
 
-    def install(self, *args, success=True):
-        p = sp.run([ROOT / 'install.sh', *args], env=self.env, cwd=self.root, text=True,
+    def install(self, *args, success=True, hook=False):
+        p = sp.run([ROOT / 'install.sh', *(() if hook else ('--no-hook',)), *args], env=self.env, cwd=self.root, text=True,
                    capture_output=True, timeout=30)
         self.assertEqual(p.returncode == 0, success, p.stdout + p.stderr)
         return p
@@ -68,6 +68,44 @@ class Installation(unittest.TestCase):
         self.assertFalse(saved.exists())
         self.install()
         self.assertEqual(json.loads(saved.read_text()), {'max_parallel': 3})
+
+    def test_upgrade_keeps_a_backup(self):
+        self.install()
+        (self.target / 'SKILL.md').write_text('custom')
+        parallel = self.target.with_name('delegate-parallel')
+        (parallel / 'SKILL.md').write_text('old')
+        self.install('--upgrade')
+        backup, = (self.home / 'delegate/backups').iterdir()
+        self.assertEqual((backup / 'delegate/SKILL.md').read_text(), 'custom')
+        self.assertNotEqual((self.target / 'SKILL.md').read_text(), 'custom')
+        self.assertNotEqual((parallel / 'SKILL.md').read_text(), 'old')
+        self.assertEqual(sorted(p.name for p in self.target.parent.iterdir()), ['delegate', 'delegate-parallel'])
+
+    def test_missing_guard_is_announced(self):
+        self.assertIn('not registered', self.install('--check').stdout)
+        self.assertIn('will refuse to run', self.install().stderr)
+        self.assertFalse((self.home / 'config.json').exists())
+
+    @unittest.skipUnless((ROOT / 'scripts/.runtime/parser').is_dir(), 'needs the parser; no downloads in tests')
+    def test_default_install_enables_read_only_tasks(self):
+        self.home.mkdir(parents=True)
+        (self.home / 'config.json').write_text('{"model": "mine"}')
+        self.install(hook=True)
+        config = json.loads((self.home / 'config.json').read_text())
+        self.assertEqual((config['model'], len(config['hooks']['pre_bash'])), ('mine', 1))
+        self.assertIn('Guard hook: registered', self.install('--check').stdout)
+        repo = self.root / 'repo'
+        sp.run(['git', 'init', '-q', repo], check=True)
+        command = [self.target / 'scripts/delegate.sh', 'run', '--cwd', repo, '--task', 'Inspect', '--read-only',
+                   '--model', 'test', '--provider', 'openai-responses',
+                   '--output-dir', self.root / 'out']
+        result = sp.run(command, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.install('--upgrade', hook=True)
+        self.assertEqual(json.loads((self.home / 'config.json').read_text()), config)
+        project = self.root / 'other'
+        self.install('--project', project, hook=True)
+        self.assertEqual(json.loads((self.home / 'config.json').read_text()), config)
 
     def test_project(self):
         self.install('--project', self.root)

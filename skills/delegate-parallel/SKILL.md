@@ -1,6 +1,6 @@
 ---
 name: delegate-parallel
-description: Use when several independent read-only tasks with the same proven contract are each long to run and short to review, such as extracting separate chapters, searching separate modules or reviewing one frozen snapshot from different angles, and the user has declared parallel inference capacity. Not for work that follows a shared master plan.
+description: Use when several independent read-only tasks with the same proven contract are each long to run and short to review, such as searching separate modules, checking extracted chapters against their source text or reviewing one frozen snapshot from different angles, and the user has declared parallel inference capacity. Not for work that follows a shared master plan.
 ---
 
 # Pilot, then fan out
@@ -19,7 +19,11 @@ State in one line why each holds. If you cannot, use `delegate`.
 2. **Independent.** No item needs another's output, and no result would change how
    the others are briefed.
 3. **Known in advance.** Every contract and its acceptance criteria can be written now.
-4. **Read-only.** No edits, builds, tests or shared mutable resources.
+4. **Read-only.** No edits, builds, tests or shared mutable resources. Workers can only
+   read text files inside the checkout with `cat`, `head`, `grep` and similar. They
+   cannot run scripts or PDF/OCR tools, read `/tmp` or write result files. To extract
+   chapters **into files**, run `delegate` sequentially; then checking each finished
+   chapter against text saved in the checkout can fan out.
 5. **Cheap to review.** Each report is judged on its own, without reconciling
    overlapping claims.
 6. **Capacity.** The user declared it, and each worker keeps the model, effort and
@@ -37,7 +41,7 @@ The user, not the model, declares capacity, from 1 (off, the default) to 8:
 The variable overrides the file. Do not set or raise either yourself. A
 server that accepts concurrent requests may only queue them, or give each less
 context. The `pre_bash` guard from [delegate installation](../delegate/README.md)
-is required.
+is required; if a launch reports it missing, tell the user before doing the work another way.
 
 ## Run
 

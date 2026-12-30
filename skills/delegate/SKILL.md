@@ -28,7 +28,7 @@ The delegate may choose or switch permitted tools and methods, group and reorder
 
 - Pass a short, non-sensitive `--title` in the user's language naming action and subject, e.g. `Review CSV cancellation handling`, including for reviews and corrections. Freehand and Delegate display it. If omitted, the launcher derives it from the task.
 - Use `--type batch` for related inspections, tests, builds or repetitive operations. Prefer deterministic scripts, grouped Bash calls and separate exit codes. Otherwise omit `--type`. With a trusted `--agent /absolute/role.json` (or `.md`), the agent alone controls type. Composition: method → role → access rules → task → report contract.
-- `permissions`, `--read-only` and `--review-of` require the opt-in `pre_bash` hook. Missing guard: stop and refer the user to [installation](README.md); never silently drop restrictions or change registration. Use literal permitted paths. This guard checks whole Bash commands, not program internals; it is not filesystem isolation.
+- `permissions`, `--read-only` and `--review-of` require the `pre_bash` hook. Missing guard: stop and refer the user to [installation](README.md); never silently drop restrictions or change registration. Use literal permitted paths. This guard checks whole Bash commands, not program internals; it is not filesystem isolation. Guarded read-only workers can only inspect text files **inside the checkout** with utilities such as `cat`, `head`, `grep` and `diff`: no scripts, PDF or image tools, and nothing under `/tmp`. Put extracted text in the checkout first, or use an ordinary task.
 
 ## Launch and wait in one call
 

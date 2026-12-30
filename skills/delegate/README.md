@@ -10,11 +10,14 @@ With Node 16+ (Python and Freehand are still required):
 
 ```bash
 npx github:abudarevsky/freehand --check                  # probe only
-npx github:abudarevsky/freehand                          # install both skills
+npx github:abudarevsky/freehand                          # install both skills and the guard hook
+npx github:abudarevsky/freehand --upgrade                # replace an installed copy, keeping a backup
 DELEGATE_MAX_PARALLEL=2 npx github:abudarevsky/freehand  # also save the parallel limit
 ```
 
-The installer options below work with `npx` too. It does not overwrite an installed skill; move the old one aside to upgrade. `DELEGATE_MAX_PARALLEL` set at runtime overrides the saved limit.
+The installer options below work with `npx` too. Without `--upgrade` it never overwrites an installed skill. An upgrade refuses to start while a delegated task is running, and moves the old copies to `${FREEHAND_HOME:-$HOME/.freehand}/delegate/backups/`.
+
+A default installation also registers the `pre_bash` guard in your Freehand `config.json` and may download `bashlex` for it. The guard does nothing in ordinary sessions. `--no-hook` skips it; then `--read-only`, reviews, `permissions` and delegate-parallel refuse to run. `--project` and `--dest` copies never change your user-wide registration. `DELEGATE_MAX_PARALLEL` set at runtime overrides the saved limit.
 
 Or, from the `delegate/` source directory:
 
@@ -26,14 +29,14 @@ Or, from the `delegate/` source directory:
 ./install.sh --dest /path/to/skills/delegate --with-yaml
 ```
 
-The default target is `${FREEHAND_HOME:-$HOME/.freehand}/skills/delegate`. Check `freehand skills` from the target project, then open a fresh conversation. The installer copies only runtime files and documentation. It won't overwrite a different existing skill. An existing symlink to this source is configured in place. To re-probe an installed copy, run **its own** `install.sh --dest /absolute/installed/skill` (add `--with-yaml` to enable Markdown). Move a different previous installation aside before upgrading. Finish any old detached jobs with the **old version** before replacing it.
+The default target is `${FREEHAND_HOME:-$HOME/.freehand}/skills/delegate`. Check `freehand skills` from the target project, then open a fresh conversation. The installer copies only runtime files and documentation. It won't overwrite a different existing skill unless you pass `--upgrade`. An existing symlink to this source is configured in place. To re-probe an installed copy, run **its own** `install.sh --dest /absolute/installed/skill` (add `--with-yaml` to enable Markdown). Finish any old detached jobs with the **old version** before replacing it.
 
 ### Python and tools
 
 - Requires a working Freehand CLI with headless JSON and Python 3.9+. The installer checks `freehand --help`, looks for the CLI's actual Python entry point or adjacent virtual environment, and validates `import freehand.cli`. It preserves the interpreter's virtual-environment path. It does not import Freehand internals to run tasks or modify the Freehand environment.
 - Frozen desktop bundles may expose no usable Python. The Bash bootstrap checks for a usable interpreter, skipping broken PATH shims; a standalone Python works. Set `FREEHAND_BIN` and/or `DELEGATE_PYTHON` to absolute executable paths to override discovery. The installer records executable paths only in `scripts/.runtime/`, not credentials. Run setup again if tools move. Do not copy `.runtime` between machines.
 - Bash is convenient, not required by the Python launcher. Without Bash, run `python3 -EsB install.py --check` and `python3 -EsB install.py` (Windows: `py -3 ...`). Invoke `scripts/delegate.py` with the Python printed at installation. Freehand itself may require Bash for tools. Git is optional except for path policies, worktrees and observed-change checks.
-- **No Ruby required.** Parsing JSON agents and policies uses only the Python standard library. Policy enforcement additionally needs Git and the opt-in Bash hook below. Markdown agents and YAML policies need PyYAML. `--with-yaml` checks for it first; if missing, it uses `uv` or the selected Python's `pip` to install a PyYAML 6 wheel under this skill's `scripts/.runtime/packages`, not into Freehand. This opt-in step can contact the package index. With a populated uv cache, `UV_OFFLINE=1 ./install.sh --with-yaml` works offline. Without a package installer, use JSON or select a Python already providing PyYAML.
+- **No Ruby required.** Parsing JSON agents and policies uses only the Python standard library. Policy enforcement additionally needs Git and the Bash hook below. Markdown agents and YAML policies need PyYAML. `--with-yaml` checks for it first; if missing, it uses `uv` or the selected Python's `pip` to install a PyYAML 6 wheel under this skill's `scripts/.runtime/packages`, not into Freehand. This opt-in step can contact the package index. With a populated uv cache, `UV_OFFLINE=1 ./install.sh --with-yaml` works offline. Without a package installer, use JSON or select a Python already providing PyYAML.
 
 ## When to delegate
 
@@ -111,7 +114,7 @@ A successful exit, model verification, a passing gate or review evidence never a
 
 ### Register or remove the guard
 
-Use one trusted, stable copy of this skill. Registration is user-wide, **not** per project. From that installed directory:
+Use one trusted, stable copy of this skill. Registration is user-wide, **not** per project. A default installation does this for you. To do it later, or for a `--dest` copy, run from that installed directory:
 
 ```bash
 cd "${FREEHAND_HOME:-$HOME/.freehand}/skills/delegate"

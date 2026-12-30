@@ -5,6 +5,7 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 if sys.version_info < (3, 9):
@@ -12,6 +13,7 @@ if sys.version_info < (3, 9):
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import fanout
+import hook
 import registry
 import tools
 
@@ -115,10 +117,58 @@ def install_parallel(target):
     """The companion skill is instructions only; it runs the scripts of its sibling."""
     source = ROOT.with_name('delegate-parallel')
     dest = target.with_name('delegate-parallel')
+    if source.resolve() == dest.resolve():
+        return
     if target.name != 'delegate' or not source.is_dir() or dest.exists() or dest.is_symlink():
         print('delegate-parallel: not installed (needs a sibling source and a free "delegate" sibling)')
         return
     shutil.copytree(source, dest)
+
+
+def retire(target):
+    """Move the installed skills out of the skills directory; nothing is deleted."""
+    tasks = registry.home() / 'tasks'
+    for entry in tasks.glob('delegate-*') if tasks.is_dir() else ():
+        try:
+            state = registry.current(registry.lookup(entry.name))['execution_status']
+        except (OSError, ValueError, KeyError):
+            continue  # pruned or unreadable records are not running
+        if state not in registry.TERMINAL:
+            raise ValueError(f'{entry.name} is still running; wait for it or cancel it before upgrading')
+    backup = registry.home() / 'backups' / f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    backup.mkdir(parents=True, mode=0o700)
+    moved = []
+    names = [target] + ([target.with_name('delegate-parallel')] if target.name == 'delegate' else [])
+    for old in names:
+        if old.exists():
+            shutil.move(str(old), str(backup / old.name))
+            moved.append((backup / old.name, old))
+    print(f'Previous version moved to {backup}')
+    return moved
+
+
+def guard(target, python, wanted):
+    """Register the pre_bash hook that read-only, reviewed and policy-bound tasks require."""
+    script = target / 'scripts/hook.py'
+    if wanted:
+        done = sp.run([python, '-EsB', str(script), 'install'])
+        if done.returncode == 0:
+            return True
+        print('WARNING: the skill is installed, but its guard is NOT.', file=sys.stderr)
+    else:
+        print('WARNING: guard hook not registered.', file=sys.stderr)
+    print('--read-only, --review-of, permissions and delegate-parallel will refuse to run.\n'
+          f'Register it with: "{target}/scripts/python.sh" "{script}" install', file=sys.stderr)
+    return not wanted
+
+
+def guard_status():
+    try:
+        found = any(isinstance(h, str) and h.endswith(hook.MARK)
+                    for h in hook.entries(hook.settings(os.environ, Path.cwd()))[1])
+    except (OSError, ValueError) as exc:
+        return f'unknown ({exc})'
+    return 'registered' if found else 'not registered (installing registers it)'
 
 
 def save_limit(workers):
@@ -136,6 +186,8 @@ def main():
     choice.add_argument('--dest', type=Path, help='exact destination skill directory')
     parser.add_argument('--check', action='store_true', help='probe only, without installing')
     parser.add_argument('--with-yaml', action='store_true', help='install optional PyYAML into this skill only')
+    parser.add_argument('--upgrade', action='store_true', help='replace an installed copy, keeping a backup')
+    parser.add_argument('--no-hook', action='store_true', help='do not register the pre_bash guard in Freehand settings')
     args = parser.parse_args()
     requested = os.getenv(fanout.VARIABLE)
     workers = fanout.declared(requested) if requested else None  # reject before installing
@@ -144,12 +196,13 @@ def main():
     target = (args.dest or home / 'skills/delegate').absolute()
     if args.check:
         print_formats(paths, target)
+        print('Guard hook: ' + guard_status())
         return
     if target.resolve() == ROOT:
         # An existing link to this source is already installed. No copy needed.
         configure(ROOT, paths, args.with_yaml)
-    elif target.exists() or target.is_symlink():
-        sys.exit(f'delegate: refusing to overwrite {target}; move it aside or choose --dest')
+    elif target.is_symlink() or target.exists() and not args.upgrade:
+        sys.exit(f'delegate: refusing to overwrite {target}; use --upgrade (not for links), move it aside or choose --dest')
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
@@ -159,13 +212,29 @@ def main():
                 shutil.copy2(ROOT / name, staged / name)
             for name in ('scripts', 'types', 'references'):
                 shutil.copytree(ROOT / name, staged / name, ignore=shutil.ignore_patterns('.runtime', '__pycache__'))
-            configure(staged, paths, args.with_yaml)
-            staged.rename(target)
+            runtime = target / 'scripts/.runtime'
+            configure(staged, paths, args.with_yaml or (runtime / 'packages').is_dir())
+            for parser_copy in (runtime / 'parser', ROOT / 'scripts/.runtime/parser'):
+                if parser_copy.is_dir():  # already downloaded; no package index needed
+                    shutil.copytree(parser_copy, staged / 'scripts/.runtime/parser')
+                    break
+            moved = retire(target) if target.exists() else []
+            try:
+                staged.rename(target)
+            except OSError:
+                for saved, old in moved:
+                    shutil.move(str(saved), str(old))
+                raise
     install_parallel(target)
     if workers:
         save_limit(workers)
     print_formats(paths, target)
+    # Registration is user-wide, so a project or custom copy never takes it over by itself.
+    default = target == (registry.home().parent / 'skills/delegate')
+    ready = guard(target, paths['python'], default and not args.no_hook)
     print(f'Configured {target}. Verify with freehand skills, then open a fresh conversation.')
+    if not ready:
+        sys.exit(1)
 
 
 if __name__ == '__main__':
