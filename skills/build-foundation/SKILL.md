@@ -1,37 +1,55 @@
 ---
 name: build-foundation
-description: Use for a new application or substantial feature spanning components when the user wants a working, tested implementation. Pair with delegate for implementation and independent checks. Skip for small edits, research and isolated fixes.
+description: Use for new applications and substantial features that need a working, tested implementation. Define acceptance, challenge the checks and verify the outcome. Pair with delegate when useful. Skip small edits, research and isolated fixes.
 ---
 
 # Build foundation
 
-Own two questions: **Can we prove the system works without external services? Does it solve the user's actual problem with real inputs?** A pass on one does not answer the other.
+**Build working software, not merely software that passes its own checks.** As the parent, answer three questions:
 
-Use `delegate` (`ask`) when a fork helps. This is the parent's job, not a workflow to repeat inside each worker. Derive the checks and interfaces from the request and this project. Follow its conventions; do not impose a particular stack, layout or test framework.
+1. Does the implementation satisfy the required behavior?
+2. Would the checks expose a plausible incorrect implementation?
+3. Does the result solve the user's problem under representative conditions?
 
-## Before the first implementation
+A yes to one does not answer the others. Choose methods that fit the project. These are decision principles, not mandatory phases for every worker. Reuse existing checks, investigate the most consequential uncertainty first and prefer cheap, deterministic experiments before expensive ones.
 
-1. Pick the smallest valuable journey from input to observable output. Write one concrete example of success and a plausible wrong result that would still look successful. Choose how to tell them apart.
-2. Put the shared contract in one short project document, extending an existing one if possible. Define boundaries, example data with units/IDs, relevant state transitions, failure and recovery behavior, and what the user must see. Separate required behavior from design choices. Keep secrets and generated data out of source control.
-3. **Define the acceptance check before handing off code.** The parent selects an existing project command or writes a small project-native check for the public interface, build and relevant tests. Specify expected outputs and scenarios, not a test count. Record pre-existing failures. In a new project the check may fail initially; missing tests must not count as passing. Workers add cases but may not weaken the check.
+## Define success independently
 
-## Build and accept one working path
+Start with one valuable user journey from input to observable result. Describe a concrete success and a plausible wrong result that would still look successful. Identify what distinguishes them. Separate user requirements from your design choices.
 
-For each substantial handoff, fill these four lines with specifics, not just a link to the spec:
+**Own acceptance before handing off implementation.** Specify the decisive check, its expected result and where that expectation comes from. Prefer an existing command or a small executable check you control. If that's impractical, use an independent reference or a reproducible observation. Record relevant pre-existing failures. Workers can add tests, but their own checks must not be the sole basis for accepting their work. Never silently weaken the criteria to accommodate a result.
 
-- **Mission:** One outcome and where to stop.
-- **Inputs:** Relevant contract sections, actual interfaces, fixture and setup.
-- **Constraints:** Allowed changes, exclusions, required retained tests and commands.
-- **Evidence:** Expected vs observed behavior, changed paths, command results with failures/skips, and gaps. No logs or self-grading.
+## Establish the foundation
 
-Require a **repeatable test in the project**, not just a one-off demo: run a representative input through the real entry point to the final observable output offline. Fake only external or nondeterministic boundaries. Assert the contents, not just exit status. Cover the most consequential failure or recovery path for this task. Test consumers against the producer's actual output. When the result is interactive, exercise the critical action and check what the user sees. Don't add a production bypass solely for tests.
+Share a concise contract wherever components meet. Use existing documentation when possible. Specify only what matters: example inputs and outputs, units, identities, state transitions, failure and recovery behavior, and what the user sees. Follow project conventions rather than prescribing a stack or layout.
 
-Before relying on a result, check the relevant changes, run the decisive check yourself and inspect one output against the example. Preserve the command's real exit status. A worker finishing, a build passing or a service responding is not acceptance. Fix gaps or name the blocker; rerun affected checks after changes. Don't repeat unrelated exploration.
+**Avoid circular evidence.** Derive expected results from the requirement, an independent reference or separately established ground truth, not the implementation being checked. Substitute external or nondeterministic dependencies at their boundaries. A substitute may supply controlled inputs, not the answer to the behavior under evaluation. State what remains untested without the real dependency.
 
-## Then improve the outcome
+## Implement and integrate
 
-Exercise the integrated journey as a user, including the documented launch command. For uncertain quality, keep a small labeled example and a repeatable comparison. Define success before tuning. Measure a baseline, including plausible wrong outputs and misses. Fix the largest observed failure, add a regression, and compare again under the same conditions. Disclose changes to inputs, tools or configuration that limit comparison. Respect authorization, privacy, time and cost limits. Stop when the agreed behavior is demonstrated or further progress needs a decision.
+Use `delegate` (`ask`) when isolation helps. For a substantial handoff, specify:
 
-For important work, give a fresh reviewer the original request (without secrets), constraints and run instructions, not your verdict. For authorized execution use `ask` in a disposable copy with temporary data, no source edits or external calls, and request reproducible failures and gaps. `--read-only` is for text inspection only; if execution is restricted, respect that and report what wasn't run. Resolve findings and rerun affected checks.
+- **Mission:** one outcome and where to stop.
+- **Inputs:** relevant contract, actual interfaces, setup and fixtures.
+- **Constraints:** permitted changes, exclusions, required tests and commands.
+- **Evidence:** expected versus observed results, changed paths, exit status, failures, skips and gaps. No self-grading.
 
-Report how to launch, how to verify, what was actually observed and what remains uncertain.
+Retain a repeatable test through the real entry point to observable output, offline where practical. Assert the contents, not just successful execution. Exercise the most consequential failure or recovery path. Check consumers against actual producer output and interactive behavior against what the user sees.
+
+Before building on a result, inspect the relevant changes, run the decisive check yourself and compare an output with the expectation. Preserve the command's actual exit status. Missing or skipped checks are not passes.
+
+## Challenge the result
+
+**Prove the check can fail.** Feed it the plausible wrong result or introduce a reversible fault in an isolated copy. Confirm it fails for the intended reason and passes on the correct result. If it accepts both, repair the check before trusting it.
+
+For stateful work, identify what must remain true when operations repeat, overlap, fail or finish out of order. Test the interaction most likely to cause silent corruption, incorrect association, unintended side effects or data loss.
+
+When quality varies with input, reserve a materially different case before tuning. Evaluate it separately. Compare against a baseline under like conditions, counting both missed and spurious results. Once a case guides a fix, retain it as a regression and seek fresh evidence for broader claims. Disclose changes that limit comparisons.
+
+For important work, give a fresh reviewer the original request, constraints and instructions for use, not your verdict. Ask for independently chosen cases, gaps in the checks and reproducible counterexamples. Keep review separate from correction. For authorized execution use a disposable copy with temporary data, no credentials or unrelated private files. `--read-only` permits text inspection only. Respect permissions and cost limits.
+
+## Deliver
+
+Resolve findings and rerun affected checks. Exercise documented setup and usage in a clean or isolated environment where practical. Check for undeclared dependencies, running services, temporary artifacts and machine-specific paths. Keep reusable tests and fixtures, not secrets or private data.
+
+Stop when the evidence supports acceptance or further progress requires a decision. Report how to use and verify the result, what you observed, and any unresolved failures or uncertainty.
