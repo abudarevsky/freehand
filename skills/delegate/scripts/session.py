@@ -1,4 +1,4 @@
-"""One foreground Freehand call. Keep transcripts on disk and return only the report."""
+"""One Freehand call. Keep transcripts on disk and return only the answer."""
 import hashlib
 import json
 import os
@@ -18,24 +18,47 @@ class Busy(Exception):
     pass
 
 
+# msvcrt has no shared mode. A reader takes one free byte of this range and an
+# exclusive owner takes all of it, so they exclude each other but readers don't.
+SLOTS = 64
+
+
+def lock_range(msvcrt, handle, shared):
+    """Lock on Windows and return (offset, length), which must be unlocked."""
+    for offset, length in ([(i, 1) for i in range(SLOTS)] if shared else [(0, SLOTS)]):
+        handle.seek(offset)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, length)
+        except OSError as exc:
+            error = exc
+            continue
+        return offset, length
+    raise error
+
+
 @contextmanager
-def exclusive(identity):
-    """Reject accidental overlap immediately, including read-only requests."""
+def exclusive(identity, *, shared=False):
+    """Reject accidental overlap immediately. Only declared parallel readers share a lock."""
     locks = Path(os.getenv('FREEHAND_HOME') or Path.home() / '.freehand') / 'delegate/locks'
     locks.mkdir(parents=True, mode=0o700, exist_ok=True)
     key = hashlib.sha256(os.fsencode(identity)).hexdigest()
     with (locks / key).open('a+b') as handle:
+        region = None
         try:
             if os.name == 'nt':
                 import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                region = lock_range(msvcrt, handle, shared)
             else:
                 import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         except OSError as exc:
             raise Busy('parent or project already in use, or lock unavailable; do not overlap delegations') from exc
-        yield
+        try:
+            yield
+        finally:
+            if region:  # closing alone releases Windows locks only eventually
+                handle.seek(region[0])
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, region[1])
 
 
 def stop(proc):
@@ -74,7 +97,10 @@ def stop(proc):
 def redactor(env, key_name):
     secrets = set()
     for name, value in env.items():
-        if value and (name == key_name or re.search(r'(API_?KEY|PASSWORD|SECRET|TOKEN|CREDENTIAL)', name, re.I)):
+        # Short or numeric values (MAX_TOKENS=1) would rewrite the event stream itself.
+        named = (re.search(r'(API_?KEY|PASSWORD|SECRET|TOKEN|CREDENTIALS?)(_|$)', name, re.I)
+                 and len(value) >= 6 and not value.isdigit())
+        if value and (name == key_name or named):
             secrets.update((value.encode(), json.dumps(value)[1:-1].encode()))
     secrets = sorted(secrets, key=len, reverse=True)
     key_pattern = re.compile(rb'\bsk-[a-zA-Z0-9_-]{18,}')
@@ -158,13 +184,13 @@ def execute(out, state, argv, env, key_name):
                 with path.open('wb') as stream:
                     for line in raw:
                         stream.write(redact(line))
-        files = report.changes(cwd, out, before, state.get('base'), redact)
+        files = report.changes(cwd, out, before)
         if files and agents.denied(state.get('policy'), files):
-            error = 'Git changes observed outside agent path policy; inspect modified-files.txt.'
+            error = 'Changes observed outside agent path policy; see the changed files.'
         elif state['read_only'] and files:
-            error = 'Git changes observed during read-only task; inspect before continuing.'
+            error = 'Files changed during a read-only request; inspect them before continuing.'
     except (OSError, ValueError, sp.SubprocessError) as exc:
         error = 'Session or audit error: ' + redact(str(exc).encode()).decode(errors='replace')[:240]
     state['ended_epoch'] = int(time.time())
-    result = report.assemble(out, state, rc, reason, files, error, home)
+    result = report.assemble(out, state, rc, reason, files, error, home, redact)
     return result

@@ -10,6 +10,8 @@ import session
 
 WAIT_LIMIT = 23 * 3600  # leave headroom below Freehand 0.1.6's 86400s Bash ceiling
 TERMINAL = {'completed', 'failed', 'timed_out', 'cancelled'}
+CAP = 8
+VARIABLE = 'DELEGATE_MAX_PARALLEL'
 
 
 def atomic(path, value):
@@ -30,6 +32,20 @@ def home():
     return Path(os.getenv('FREEHAND_HOME') or Path.home() / '.freehand').resolve() / 'delegate'
 
 
+def declared(text):
+    if not text.isdecimal() or not 1 <= int(text) <= CAP:
+        raise ValueError(f'{VARIABLE} must be an integer from 1 to {CAP}')
+    return int(text)
+
+
+def parallel():
+    """Capacity is declared by the user, never probed: a server may only queue requests."""
+    if os.getenv(VARIABLE):
+        return declared(os.environ[VARIABLE])
+    path = home() / 'parallel.json'
+    return declared(str(read(path).get('max_parallel', 1))) if path.is_file() else 1
+
+
 def register(out):
     # As in the original registry, never put task contents or launch arguments here.
     entry = home() / 'tasks' / out.name
@@ -40,7 +56,7 @@ def register(out):
         atomic(entry, {'path': str(out)})
 
 
-def lookup(task_id, output_dir=None):
+def lookup(task_id):
     if not re.fullmatch(r'delegate-\d{8}-\d{6}-[0-9a-f]{16}', task_id):
         raise ValueError('invalid task ID')
     entry = home() / 'tasks' / task_id
@@ -48,8 +64,6 @@ def lookup(task_id, output_dir=None):
         out = entry.resolve()
     elif entry.is_file():
         out = Path(read(entry)['path'])
-    elif output_dir:
-        out = (output_dir / task_id).resolve()
     else:
         raise ValueError('task not registered in this Freehand home')
     if out.name != task_id or not out.is_absolute() or not out.is_dir():
@@ -69,14 +83,11 @@ def metadata(out, parent):
 
 
 def transition(out, status, **extra):
-    atomic(out / 'state.json', dict(task_id=out.name, status=status, execution_status=status,
-                                    acceptance_status='pending', worker_pid=os.getpid(), **extra))
+    atomic(out / 'state.json', dict(task_id=out.name, status=status, worker_pid=os.getpid(), **extra))
 
 
 def publish(out, result):
-    # Readers prefer the report; the compact state mirror is for recovery tools.
-    atomic(out / 'result.json', result)
-    atomic(out / 'state.json', brief(result))
+    atomic(out / 'result.json', result)  # readers prefer this file, so it is written last and whole
 
 
 def current(out):
@@ -85,31 +96,11 @@ def current(out):
         try:
             with session.exclusive('lifetime:' + out.name):
                 if not (out / 'result.json').is_file():
-                    state = read(out / 'state.json')
-                    failure = dict(state, status='failed', execution_status='failed', acceptance_status='unverified',
-                                   evidence_recorded=False, worker_claim='unreported', event='worker_lost', result_path=str(out / 'result.json'),
-                                   unresolved_issues=['Supervisor lost. Check child liveness and partial edits before retry.'])
-                    publish(out, failure)
+                    publish(out, dict(read(out / 'state.json'), status='failed', result_path=str(out / 'result.json'),
+                                      issues=['Supervisor lost. Check for a running session and partial edits before trying again.']))
         except session.Busy:
             return read(out / 'state.json')
-    result = read(out / 'result.json')
-    if 'execution_status' not in result:
-        # Preserve historical evidence without reinterpreting a worker's claim as a decision.
-        status = 'timed_out' if result['status'] == 'timeout' else result['status']
-        result.update(status=status, execution_status=status, acceptance_status='unverified',
-                      legacy=True, worker_claim=result.pop('acceptance', 'unreported'))
-    return result
-
-
-def brief(result):
-    keys = ('task_id', 'title', 'status', 'execution_status', 'acceptance_status', 'event', 'worker_pid',
-            'legacy', 'child_pid', 'session_id', 'evidence_recorded', 'worker_claim', 'intervention',
-            'result_path', 'review_of', 'correction_of')
-    view = {k: result[k] for k in keys if result.get(k) is not None}
-    # Keep list/status and the state mirror small without clipping the report itself.
-    if len(view.get('intervention', '')) > 500:
-        view.update(intervention=view['intervention'][:499] + '…', truncated=True)
-    return view
+    return read(out / 'result.json')
 
 
 def recent(parent, limit):
@@ -119,25 +110,22 @@ def recent(parent, limit):
         try:
             out = lookup(entry.name)
             meta = metadata(out, parent)
-            if 'verification_policy' in meta or (out / 'result.json').is_file():
-                tasks.append(dict(brief(current(out)), title=meta['title']))
+            tasks.append(dict(task_id=entry.name, status=current(out)['status'], title=meta['title']))
         except (OSError, ValueError, KeyError):
-            continue  # other parents, pruned outputs or pre-upgrade entries
+            continue  # other parents or pruned outputs
         if len(tasks) >= limit:
             break
     return tasks
 
 
 def wait(out, seconds):
-    """A decision deadline is not a request to stop the worker."""
+    """Reaching the deadline does not stop the session."""
     deadline = time.monotonic() + seconds
     delay = .25
     while True:
         result = current(out)
-        if result['execution_status'] in TERMINAL:
-            return result
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return dict(brief(result), event='wait_deadline', message='Worker still active; extend wait or cancel.')
+        if result['status'] in TERMINAL or remaining <= 0:
+            return result
         time.sleep(min(delay, remaining))
         delay = min(delay * 2, 3)

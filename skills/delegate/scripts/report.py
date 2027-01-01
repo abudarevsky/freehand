@@ -1,59 +1,57 @@
-"""Git observations and the compact, untrusted Freehand 0.1.6 result contract."""
+"""The answer of a forked session, plus what the supervisor observed itself."""
 import json
 import os
 import re
 import subprocess as sp
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
-import agents
 import selection
 import tools
 
-CONTRACT = '''
+ANSWER = '''
 ---
-## Delegation result contract (appended by delegate.sh)
-Execute only the supplied mission. The parent owns the objective, strategy,
-criteria and acceptance. Do not redefine the mission, add criteria, grade your
-response or make strategic decisions. Within constraints, choose or switch
-permitted tools and methods, group and reorder operations, and retry failed
-steps only for a specific reason. Do not delegate, commit, merge, push, discard
-existing changes, print credentials or inspect other sessions. Respect read-only
-limits and preserve required checks and actual exit codes.
-
-If blocked or interrupted, return available findings, edits and checkpoints.
-List missing information, failed or skipped checks and blockers in unresolved_issues.
-If a parent decision is needed, add an "intervention" string with the precise
-question. Do not wait, poll or start another session.
-
-Process raw output here. Reply with one compact final block, even on failure.
-Cover each requested aspect with observations, discrepancies against supplied
-criteria and file:line or artifact evidence, or state the gap. Distinguish facts
-from inferences and unverified information. No source dumps, logs or exploration
-history. The supervisor saves the reply; do not write a separate report just to
-return findings. Use [] where empty and strings in lists except findings.
-
-```delegate-result
-{"summary":"short observation","findings":[{"id":"F1","verdict":"new","description":"observed gap","evidence":["path:line — observation"]}],"evidence":["criterion: observed outcome"],"artifacts":["path"],"deliverables":[],"modified_files":[],"verification":[],"unresolved_issues":[]}
-```
-For verification, check each supplied claim against primary evidence. Preserve
-its ID; report confirmed, contradicted, weak or unverified (explain missing
-evidence). Include support, counterexamples, omissions and uncertainties. Give
-each distinct mission-relevant discovery a fresh ID and verdict new. These
-observations concern the subject, not the quality of your response.
+Another session forked you to handle the request above. It sees only your final reply.
+- Do what is asked. If that is to build, change or fix something, do it fully and check that it works.
+  Otherwise leave project files unchanged and put scripts and generated files in a temporary directory.
+- Do the intermediate work here: retry what fails for a reason and stop when the request is met.
+  Do not start other sessions, commit or push.
+- Reply with the answer in the form requested: complete, but without logs or an account of your steps.
+  Include what makes it reliable, such as exact values, file:line, or a command and its exit code.
+- Say plainly what you could not find, check or finish, and what is an inference. If blocked, return what
+  you have and what is missing. Never print credentials.
 '''
+ANSWER_CHARS = 20000
 
 
-def git(cwd, *args):
+def git(cwd, *args, timeout=None):
     return sp.run([tools.find('git') or 'git', '--no-optional-locks', '-C', cwd, *args], check=True,
-                  stdout=sp.PIPE, stderr=sp.DEVNULL).stdout
+                  stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=timeout).stdout
+
+
+@contextmanager
+def observe(cwd):
+    """Yield (root, git command). Outside a repository use a throwaway index that honors .gitignore."""
+    try:
+        root = Path(os.fsdecode(git(cwd, 'rev-parse', '--show-toplevel')).rstrip('\r\n'))
+    except sp.CalledProcessError:
+        root = None
+    if root:
+        yield root, lambda *args: git(root, *args)
+        return
+    with tempfile.TemporaryDirectory(prefix='delegate-git-') as scratch:
+        git(scratch, 'init', '-q', '.')
+        yield Path(cwd), lambda *args: git(cwd, '--git-dir', os.path.join(scratch, '.git'), '--work-tree', str(cwd), *args,
+                                             timeout=60)  # a huge plain folder must not stall the task
 
 
 def snapshot(cwd, out, phase):
     """Compare dirty entries, including further edits to already dirty files."""
     try:
-        raw = git(cwd, 'status', '--porcelain=v1', '-z', '--no-renames', '-uall')
-        root = Path(os.fsdecode(git(cwd, 'rev-parse', '--show-toplevel')).rstrip('\r\n'))
-    except (OSError, sp.CalledProcessError):
+        with observe(cwd) as (root, run):
+            raw = run('status', '--porcelain=v1', '-z', '--no-renames', '-uall')
+    except (OSError, sp.SubprocessError):
         return None
     changes = {}
     for entry in os.fsdecode(raw).split('\0'):
@@ -72,29 +70,16 @@ def snapshot(cwd, out, phase):
     return changes
 
 
-def changes(cwd, out, before, base, redact):
+def changes(cwd, out, before):
     after = snapshot(cwd, out, 'after')
     if before is None or after is None:
         return None
-    files = sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
-    (out / 'modified-files.txt').write_text(''.join(n + '\n' for n in files), errors='replace')
-    if base:
-        # Untracked files are listed separately, not added to Git's index.
-        try:
-            with (out / 'changes.diff').open('wb') as diff, sp.Popen(
-                    [tools.find('git') or 'git', '-C', cwd, 'diff', '--no-ext-diff', '--no-textconv', base, '--'],
-                    stdout=sp.PIPE, stderr=sp.DEVNULL) as p:
-                for line in p.stdout:
-                    diff.write(redact(line))
-            if p.returncode:
-                (out / 'changes.diff').unlink()
-        except OSError:
-            pass
-    return files
+    return sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
 
 
 def events(path):
-    sid, result, problem = None, {}, None
+    """Session ID, final result, blocking problem and harmless oddities of the event stream."""
+    sid, result, problem, stray = None, {}, None, 0
     with path.open('rb') as stream:
         for line in stream:
             if not line.strip():
@@ -103,172 +88,102 @@ def events(path):
                 ev = json.loads(line)
             except (ValueError, RecursionError):
                 ev = None
-            if not isinstance(ev, dict) or not isinstance(ev.get('type'), str) or result:
-                problem = 'Malformed or unexpected Freehand event stream.'
+            if not isinstance(ev, dict) or not isinstance(ev.get('type'), str):
+                stray += 1
             elif ev['type'] == 'session':
                 if sid or ev.get('resumed') is not False or ev.get('schema') != 1:
                     problem = 'Expected a fresh Freehand schema 1 session.'
                 sid = ev.get('id') if isinstance(ev.get('id'), str) else None
             elif ev['type'] == 'result':
-                result = ev
+                stray += bool(result)
+                result = ev  # the last one is final
     if not result:
         problem = 'Missing Freehand result event.'
-    elif result.get('status') == 'done' and (not sid or not isinstance(result.get('summary'), str)):
+    elif result.get('status') == 'done' and not sid:
         problem = 'Incomplete Freehand session or result.'
-    return sid, result, problem
+    return sid, result, problem, stray
 
 
-VERDICTS = ('confirmed', 'contradicted', 'weak', 'unverified', 'new')
-LIST_FIELDS = ('findings', 'evidence', 'acceptance_evidence', 'artifacts', 'deliverables',
-               'modified_files', 'verification', 'unresolved_issues')
-INLINE_BYTES = 8192
+def last_reply(home, sid, redact):
+    """The worker's last message, from Freehand's own journal, when the result event lacks it."""
+    if not home or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', sid or ''):
+        return ''
+    found = ''
+    try:
+        with (Path(home) / 'sessions' / sid / 'log/journal.jsonl').open('rb') as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue  # an interrupted write
+                if isinstance(entry, dict) and entry.get('kind') == 'assistant' and text(entry.get('text')):
+                    found = entry['text']
+    except OSError:
+        return ''
+    return redact(found.encode(errors='replace')).decode(errors='replace')
 
 
 def text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def valid_finding(item):
-    if not isinstance(item, dict):
-        return False
-    refs = item.get('evidence')
-    return (text(item.get('id')) and item.get('verdict') in VERDICTS and text(item.get('description'))
-            and isinstance(refs, list) and all(map(text, refs)) and (refs or item['verdict'] == 'unverified')
-            and ('recommended_correction' not in item or text(item['recommended_correction'])))
-
-
-def parse_report(summary):
-    """Recover usable fields even if a sibling field invalidates the report."""
-    prefix, tag, body = summary.rpartition('```delegate-result')
-    match = re.fullmatch(r'\s*\n(.*?)\n\s*```\s*', body, re.S) if tag else None
-    try:
-        rep = json.loads(match[1], object_pairs_hook=agents.unique) if match else None
-        # json.loads accepts non-finite numbers, which would corrupt the parent JSON.
-        json.dumps(rep, allow_nan=False)
-    except (ValueError, RecursionError):
-        rep = None
-    if not isinstance(rep, dict):
-        return {}, ['Missing or invalid delegate-result block.']
-
-    errors = []
-    if tag in prefix:
-        errors.append('Multiple delegate-result blocks.')
-    if not text(rep.get('summary')):
-        errors.append('Missing or invalid summary.')
-    # Older prompts requested a self-assessment. Preserve it as metadata only.
-    if 'acceptance' in rep and rep['acceptance'] not in ('met', 'partial', 'not_met'):
-        errors.append('Invalid legacy acceptance field.')
-    if rep.get('intervention') is not None and not text(rep['intervention']):
-        errors.append('Invalid intervention.')
-    for key in LIST_FIELDS:
-        values = rep.get(key, [])
-        valid = valid_finding if key == 'findings' else text
-        rep[key] = [v for v in values if valid(v)] if isinstance(values, list) else []
-        if values != rep[key]:
-            errors.append('Invalid entries in ' + key + '.')
-    if len({f['id'] for f in rep['findings']}) != len(rep['findings']):
-        errors.append('Duplicate finding IDs.')
-    # Keep out-of-contract observations separate from supervisor-owned fields.
-    known = (*LIST_FIELDS, 'acceptance', 'summary', 'intervention')
-    rep['extra'] = {k: v for k, v in rep.items() if k not in known}
-    rep['notes'] = prefix.strip()
-    return rep, errors
-
-
-def assemble(out, state, rc, stop=None, files=None, error=None, home=None):
-    sid, event, problem = events(out / 'events.jsonl')
-    summary = event.get('summary')
-    summary = summary if isinstance(summary, str) else ''
-    rep, errors = parse_report(summary)
-    status = event.get('status')
-    execution = state.get('execution')
-    if execution and not stop and not problem and status == 'done' and rc == 0:
+def assemble(out, state, rc, stop=None, files=None, error=None, home=None, redact=bytes):
+    """Any reply is the answer, whatever it looks like. Never parse, repair or drop it."""
+    sid, event, problem, stray = events(out / 'events.jsonl')
+    answer = event.get('summary')
+    if answer and not isinstance(answer, str):
+        answer = json.dumps(answer, ensure_ascii=False)
+    issues = []
+    if not text(answer):
+        # Timeouts, crashes and empty results can still leave a useful last message.
+        answer = last_reply(home, sid, redact)
+        if answer:
+            issues.append('Taken from the session journal; it may not be the intended final answer.')
+    if stray:
+        issues.append(f'Ignored {stray} unexpected event stream entries.')
+    execution, status = state['execution'], event.get('status')
+    if not stop and not problem and status == 'done' and rc == 0:
         problem = selection.verify(execution, home, sid, event.get('model'))
-    if execution and not stop and rc and not sid:
+    if not stop and rc and not sid:
         problem = 'Freehand failed to initialize the selected provider/model; check effort and run.log.'
-    ok = not (problem or error) and rc == 0 and status == 'done'
-    usage = event.get('usage')
-    usage = usage if isinstance(usage, dict) else {}
-    tokens = {}
-    for k in ('input', 'output', 'cached'):
-        n = usage.get(k + '_tokens')
-        tokens[k] = n if type(n) is int and n >= 0 else None
-    findings = rep.get('findings', [])
-    evidence = rep.get('evidence', []) + rep.get('acceptance_evidence', [])
-    verification = rep.get('verification', [])
-    supported = bool(evidence or verification) or any(f['evidence'] for f in findings)
-    issues = rep.get('unresolved_issues', []).copy()
-    if error or (problem and not stop):
-        issues.append(error or problem)
-    if state.get('policy') is not None and files is None:
-        issues.append('No Git snapshot: no post-execution write audit available.')
-    if errors and (ok or summary):
-        issues.extend(errors)
-    if rep and not supported:
-        issues.append('No supporting evidence supplied.')
-    terminal = stop or ('completed' if ok else 'failed')
-    intervention = rep.get('intervention') if text(rep.get('intervention')) else None
-    recorded = supported and not errors
-    claim = rep.get('acceptance', 'unreported') if ok and not stop and recorded else 'unreported'
-    result = {
-        'execution_status': terminal, 'acceptance_status': 'unverified',
-        'verification_policy': state['verification_policy'], 'review_of': state['review_of'],
-        'correction_of': state['correction_of'], 'intervention': intervention,
-        'event': 'intervention' if intervention and terminal == 'completed' else terminal,
-        'execution': execution, 'title': state.get('title'), 'parent_session': state.get('parent_session'),
-        'task_id': state['task_id'], 'session_id': sid,
-        'status': terminal, 'process_exit': rc,
-        'session_status': status if isinstance(status, str) else None,
-        'evidence_recorded': recorded, 'worker_claim': claim,
-        'summary': rep['summary'] if text(rep.get('summary')) else summary or error or problem or terminal,
-        'findings': findings, 'artifacts': rep.get('artifacts', []),
-        'deliverables': rep.get('deliverables', []), 'acceptance_evidence': evidence,
-        'modified_files': files if files is not None else rep.get('modified_files', []),
-        'modified_files_source': 'git' if files is not None else 'agent',
-        'verification': verification, 'unresolved_issues': issues,
-        'working_directory': state['cwd'], 'token_usage': tokens,
-        'duration_seconds': max(0, state['ended_epoch'] - state['started_epoch']),
-        'isolation': {'mode': state['isolation'], 'worktree_path': state.get('worktree_path'),
-                      'worktree_branch': state.get('branch'),
-                      'changes_diff': str(out / 'changes.diff') if (out / 'changes.diff').is_file() else None},
-        'log_path': str(out / 'events.jsonl'), 'stderr_path': str(out / 'run.log'),
-        'task_path': str(out / 'task.md'), 'result_path': str(out / 'result.json'),
-        'truncated': False,
-    }
-    if errors and rep:
-        # Preserve malformed entries alongside salvaged fields, not just in events.jsonl.
-        result['worker_reply'] = summary
-        if not text(rep.get('summary')):
-            result['summary'] = 'Incomplete worker report.'
-    elif rep:
-        if rep['notes']:
-            result['worker_notes'] = rep['notes']
-        if rep['extra']:
-            result['worker_extra'] = rep['extra']
-    if files is not None and rep.get('modified_files') and rep['modified_files'] != files:
-        result['reported_modified_files'] = rep['modified_files']
+    if not stop and not problem and not text(answer):
+        problem = 'The session ended without an answer.'
+    problem = error or (None if stop else problem)
+    if problem:
+        issues.insert(0, problem)
+    usage = event.get('usage') if isinstance(event.get('usage'), dict) else {}
+    result = dict(
+        task_id=state['task_id'], title=state['title'], parent_session=state['parent_session'], session_id=sid,
+        status=stop or ('completed' if not problem and rc == 0 and status == 'done' else 'failed'),
+        summary=answer, issues=issues, modified_files=files, execution=execution, process_exit=rc,
+        session_status=status if isinstance(status, str) else None, working_directory=state['cwd'],
+        token_usage={k: usage.get(k + '_tokens') for k in ('input', 'output', 'cached')},
+        duration_seconds=max(0, state['ended_epoch'] - state['started_epoch']),
+        **{k + '_path': str(out / name) for k, name in dict(
+            log='events.jsonl', stderr='run.log', task='task.md', answer='answer.md', result='result.json').items()})
+    (out / 'answer.md').write_text(answer, encoding='utf-8')
     return result
 
 
 def render(result):
-    """Bound only CLI output. Registry readers and decisions always use the full report."""
-    encoded = json.dumps(result, separators=(',', ':'))  # ASCII, including escaped Unicode
-    if (len(encoded) < INLINE_BYTES or not isinstance(result, dict) or not result.get('result_path')
-            or result.get('truncated') is not False):
-        return encoded
-    keys = ('task_id', 'result_path', 'status', 'execution_status', 'acceptance_status',
-            'evidence_recorded', 'worker_claim', 'process_exit', 'event', 'token_usage', 'duration_seconds')
-    preview = {k: result[k] for k in keys if k in result}
-    preview.update(truncated=True, finding_count=len(result.get('findings', [])),
-                   unresolved_issue_count=len(result.get('unresolved_issues', [])))
-    for key in ('summary', 'intervention'):
-        value = result.get(key)
-        if value:
-            preview[key] = value if len(value) <= 240 else value[:239] + '…'
-    encoded = json.dumps(preview, separators=(',', ':'))
-    if len(encoded) >= INLINE_BYTES:  # unusually long escaped fields
-        preview.pop('token_usage', None)
-        preview.pop('intervention', None)
-        preview['summary'] = preview.get('summary', '')[:80] + '…'
-        encoded = json.dumps(preview, separators=(',', ':'))
-    return encoded
+    """The answer itself, then one status line. Say so whenever anything is cut, changed or wrong."""
+    if result['status'] in ('pending', 'running'):
+        return f"[{result['task_id']} still running; continue with: wait {result['task_id']}]"
+    answer = result.get('summary') or ''
+    notes = []
+    if len(answer) > ANSWER_CHARS:
+        notes.append(f"Answer cut at {ANSWER_CHARS} of {len(answer)} characters; all of it: "
+                     + result.get('answer_path', result['result_path']))
+        answer = answer[:ANSWER_CHARS]
+    if result['status'] != 'completed':
+        notes.append('NOT COMPLETED. Anything above may be partial; check changed files before trying again. Log: '
+                     + result.get('stderr_path', result['result_path']))
+    notes += result.get('issues', [])
+    files = result.get('modified_files') or []
+    if files:
+        more = f' and {len(files) - 20} more' if len(files) > 20 else ''
+        notes.append('Files changed during this run: ' + ', '.join(files[:20]) + more)
+    elif 'modified_files' in result and result['modified_files'] is None:
+        notes.append('File changes were not checked (no git, or too many files).')
+    line = f"[{result['task_id']} {result['status']}, {result.get('duration_seconds', '?')}s]"
+    return '\n'.join([*([answer.rstrip(), ''] if answer else []), line, *notes])

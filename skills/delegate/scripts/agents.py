@@ -9,8 +9,6 @@ from pathlib import Path
 
 import tools
 
-BATCH = Path(__file__).resolve().parents[1] / 'types/batch.md'
-
 
 def unique(pairs):
     obj = {}
@@ -76,8 +74,8 @@ def load(path):
         raise ValueError('agent name must be a single line of at most 100 characters')
     if 'description' in data:
         text(data['description'], 'agent description')
-    if 'type' in data and data['type'] != 'batch':
-        raise ValueError('unknown execution type: only batch is supported')
+    if data.pop('type', 'batch') != 'batch':  # accepted from older roles, without effect
+        raise ValueError('unknown execution type')
     if 'model' in data:
         spec = data['model']
         if not isinstance(spec, dict) or 'name' not in spec:
@@ -112,15 +110,13 @@ def parse_policy(source, is_json):
     return policy
 
 
-def compose(task, agent, kind, root, read_only, title):
-    # Keep the slash-command guard and reporting contract independent of roles.
+def compose(task, agent, root, read_only, title):
+    # Keep the slash-command guard independent of roles.
     blocks = ['# ' + title if title.startswith('/') else title]
     if read_only:
-        blocks.append('READ ONLY: inspect actual files with bounded literal reads, e.g. grep -n or '
-                      'head -n 120 file | cat -n | tail -n 41. No writes, output redirection, builds '
-                      'or test runners. Report missing evidence; do not fix issues.')
-    if kind == 'batch':
-        blocks.append(BATCH.read_text(encoding='utf-8').strip())
+        blocks.append('READ ONLY: a guard allows only text inspection inside the project with literal paths, such as '
+                      'grep -n needle src/a.py or head -n 120 src/a.py | cat -n | tail -n 41. No writes, redirection, '
+                      'scripts, builds or sed/awk. If something is blocked, say so instead of working around it.')
     if 'prompt' in agent:
         blocks.append(agent['prompt'])
     if 'policy' in agent:
@@ -146,24 +142,25 @@ def denied(policy, paths):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
     with tempfile.TemporaryDirectory() as tmp:
-        git = [tools.find('git') or 'git', '-C', tmp, '-c', 'core.excludesFile=' + os.devnull,
-               '-c', 'core.ignorecase=false']
+        git = [tools.find('git') or 'git', '-C', tmp, '-c', 'core.excludesFile=' + os.devnull]
         sp.run([*git, 'init', '-q', '--template='], check=True, stderr=sp.PIPE, env=env)
         rules = Path(tmp) / '.git/info/exclude'
         rules.parent.mkdir(exist_ok=True)
 
-        def matches(patterns):
+        def matches(patterns, ignorecase=False):
             if not patterns:
                 return set()
             rules.write_text('\n'.join(patterns) + '\n', encoding='utf-8')
-            p = sp.run([*git, 'check-ignore', '--no-index', '-z', '--stdin'],
+            case = ['-c', 'core.ignorecase=' + ('true' if ignorecase else 'false')]
+            p = sp.run([*git, *case, 'check-ignore', '--no-index', '-z', '--stdin'],
                        input=payload, capture_output=True, env=env)
             if p.returncode not in (0, 1) or p.stderr:
                 raise ValueError('Git could not evaluate path policy')
             return {os.fsdecode(name) for name in p.stdout.split(b'\0') if name}
 
         included = matches(policy['include']) if 'include' in policy else names
-        return (names - included) | matches(policy.get('exclude'))
+        # Exclusions ignore case: on macOS and Windows, .ENV opens .env.
+        return (names - included) | matches(policy.get('exclude'), ignorecase=True)
 
 
 def physical(path):

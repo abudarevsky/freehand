@@ -91,11 +91,51 @@ class Policies(unittest.TestCase):
                   '(cd src && cat f); cat other', 'true && cat src/.env & echo ok; wait',
                   'cat src/a; { touch build/a; cat src/secrets/x; }', 'cat src/a || cat src/.env')
 
-    def test_native_and_documented_batch(self):
+    def test_native_and_exit_codes(self):
         self.allow('ctest --test-dir build -j 4 --output-on-failure; pytest -n auto tests; cmake --build build --parallel 2')
         self.deny('ctest --test-dir=src/secrets -j 2', 'make -C outside -j 2', 'pytest -n 2 tests/.env')
-        example = (ROOT / 'types/batch.md').read_text().split('```bash')[1].split('```')[0]
-        self.allow(example.replace('check_a', 'cat src/a', 1).replace('check_b', 'cat tests/b', 1))
+        self.allow('rc=0; ra=0\ncat src/a >build/a.log 2>&1 || { ra=$?; rc=1; }\nprintf \'a=%s\\n\' "$ra"\nexit "$rc"')
+
+    def test_recursion_respects_rules(self):
+        rules = {'exclude': ['**/.env*', 'secrets/']}
+        (self.root / 'src/.env').write_text('x')
+        (self.root / 'tests/ok').write_text('x')
+        self.deny('grep -r x .', 'grep -r x', 'grep -R x src', 'rg x', 'rg x src', 'diff -r src tests',
+                  'diff tests src', 'cp -r src build/copy', 'cp -a src build/copy', 'mv src moved',
+                  'rm -r src', 'cd src && grep -r x', policy=rules)
+        self.allow('grep -r x tests; rg x tests; cp -r tests build/copy', policy=rules)
+        (self.root / 'src/.env').unlink()
+        (self.root / 'src/secrets/key').write_text('x')
+        self.deny('grep -r x src', policy=rules)
+        self.allow('grep -r x .', policy={})
+        (self.root / 'tests/away').symlink_to(self.base)
+        self.deny('grep -R x tests', policy=rules)
+
+    def test_recursive_copy_destination(self):
+        (self.root / 'tests/key').write_text('x')
+        self.deny('cp -r tests build/copy', policy={'exclude': ['build/**/key']})
+
+    def test_skill_is_not_writable(self):
+        skill = self.root / '.freehand/skills/delegate'
+        (skill / 'scripts').mkdir(parents=True)
+        (skill / 'scripts/hook.py').write_text('x')
+        (self.root / 'src/hook.py').write_text('x')
+        (self.root / 'src/link').symlink_to(skill)
+        name = '.freehand/skills/delegate/scripts/hook.py'
+        with patch.object(guard, 'SKILL', skill):
+            self.deny('cp src/hook.py ' + name, 'echo x >' + name, 'cat src/a | tee ' + name,
+                      'touch src/link/new', 'rm ' + name, 'rm -rf .freehand', 'mv .freehand old',
+                      'cp src/hook.py .freehand/skills/delegate/scripts', policy={})
+            self.allow('cat ' + name + '; touch src/new; cp src/hook.py .', policy={})
+
+    def test_exclusions_ignore_case(self):
+        self.deny('cat src/.ENV', 'cat src/Secrets/key', 'cat src/Credentials.JSON')
+        self.deny('cat SRC/a', policy={'include': ['src/**']})
+
+    def test_quoted_search_patterns(self):
+        self.allow("""grep -n 'def .*(' src/a; grep -n 'x$' src/a; rg 'a\\[0' src; grep -n -- '-{2}' src/a; grep "a*b?" src/a""")
+        self.deny('grep -n x* src/a', 'grep "$HOME" src/a', 'grep -n x "src/*"', "cat 'src/*'",
+                  "grep 'x' src/.env", "grep -r '.*' .")
 
     def test_indeterminate(self):
         self.deny('cat "$FILE"', 'touch "$(pwd)/src/a"', 'cat src/*', 'cat src/{a,b}', 'cd ~',
@@ -113,8 +153,8 @@ class Policies(unittest.TestCase):
         agent = agents.load(role)
         hook.bind(self.env, agent['policy'], self.root, self.base)
         rules.write_text('{}')
-        prompt = agents.compose('FINAL TASK', agent, 'batch', self.root, False, 'Check access')
-        labels = ['## Batch execution', 'AGENT ROLE', '## Project access policy', '**/.env*', 'FINAL TASK']
+        prompt = agents.compose('FINAL TASK', agent, self.root, False, 'Check access')
+        labels = ['AGENT ROLE', '## Project access policy', '**/.env*', 'FINAL TASK']
         offsets = [prompt.index(label) for label in labels]
         self.assertEqual(offsets, sorted(offsets))
         self.assertEqual(json.loads(Path(self.env[hook.POLICY]).read_text()), self.policy)
@@ -143,8 +183,8 @@ class Policies(unittest.TestCase):
                 check(command)
 
     def test_documented_bounded_source_read(self):
-        section = (ROOT / 'types/batch.md').read_text().split('## Bounded source reads', 1)[1]
-        command = section.split('```bash', 1)[1].split('```', 1)[0].strip()
+        prompt = agents.compose('TASK', {}, self.root, True, 'Title')
+        command = prompt[prompt.index('head -n'):].split('. No writes')[0].replace('src/a.py', 'src/example.cpp')
         source = self.root / 'src/example.cpp'
         source.write_text(''.join(f'line {n}\n' for n in range(1, 10001)))
         guard.validate(command, self.root, self.root, self.policy, read_only=True)
