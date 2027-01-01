@@ -41,13 +41,13 @@ With Node 16+ (Python and Freehand are still required):
 
 ```bash
 npx github:abudarevsky/freehand --check     # probe only
-npx github:abudarevsky/freehand             # install the skill and the guard hook
+npx github:abudarevsky/freehand             # install both skills and the delegate guard
 npx github:abudarevsky/freehand --upgrade   # replace an installed copy, keeping a backup
 ```
 
-Or run `./install.sh` from the `delegate/` source directory, with the same options plus `--project PATH` (that project's `.freehand/skills`), `--dest PATH` and `--with-yaml`.
+Or run `./install.sh` from the `delegate/` source directory, with the same options plus `--project PATH` (that project's `.freehand/skills`), `--dest PATH` (delegate only, exact destination) and `--with-yaml`.
 
-The default target is `${FREEHAND_HOME:-$HOME/.freehand}/skills/delegate`. Check `freehand skills`, then open a fresh conversation. Without `--upgrade` an installed skill is never overwritten. An upgrade refuses to start while a session is running, moves the old copy to `${FREEHAND_HOME:-$HOME/.freehand}/delegate/backups/`, and also retires `delegate-parallel` from earlier versions, which is no longer needed.
+Default and project installs include `delegate` and [build-foundation](../build-foundation/README.md) as siblings under the respective `skills/` directory. The default root is `${FREEHAND_HOME:-$HOME/.freehand}/skills`. Only `delegate` has a runtime or guard. Check `freehand skills`, then open a fresh conversation. Without `--upgrade` an installed skill is never overwritten. An upgrade refuses to start while a session is running, moves the old copy to `${FREEHAND_HOME:-$HOME/.freehand}/delegate/backups/`, and also retires `delegate-parallel` from earlier versions, which is no longer needed.
 
 A default installation registers the `pre_bash` guard in your Freehand `config.json` and may download `bashlex` for it. The guard does nothing in ordinary sessions. `--no-hook` skips it; then `--read-only` and agent `permissions` refuse to run. `--project` and `--dest` copies never change your user-wide registration.
 
@@ -78,12 +78,12 @@ An optional `model` object, for example `{"provider":"openai-responses","name":"
 
 ```json
 {
-  "include": ["src/**", "tests/**", "build/**", "CMakeLists.txt"],
+  "include": ["src/**", "tests/**", "build/**"],
   "exclude": ["**/.env*", "**/secrets/**", "**/credentials.json"]
 }
 ```
 
-Patterns are positive `.gitignore` patterns relative to the project root. Omitting `include` permits everything; `[]` permits nothing. Exclusions always win. To see what a finished run was allowed to touch: `"$D" check-access ID src/main.cc tests/.env`.
+Patterns are positive `.gitignore` patterns relative to the project root. Omitting `include` permits everything; `[]` permits nothing. Exclusions always win. To see what a finished run was allowed to touch: `"$D" check-access ID src/input.txt tests/.env`.
 
 ### Register or remove the guard
 
@@ -110,7 +110,7 @@ Both actions are idempotent. They lock `config.lock`, read and atomically replac
 Verified against Freehand 0.1.6 `hooks.py` (`configured`, `attach`, `run_event`), `ui.run_headless` and `runtime/agent.py:tool_bash`. `pre_bash` accepts shell commands or objects like `{"command":"...","timeout_s":10}`. Freehand runs the hooks in order, in the session working directory, with a JSON stdin event:
 
 ```json
-{"event":"pre_bash","session":"session-id","cwd":"/absolute/project","command":"cat src/main.cc"}
+{"event":"pre_bash","session":"session-id","cwd":"/absolute/project","command":"cat src/input.txt"}
 ```
 
 A nonzero exit prevents Bash execution and returns stderr (or stdout, truncated to 1000 characters) to the agent. The first refusal wins; subsequent hooks do not run. A timeout or launch error also blocks. The default Freehand hook timeout is 15 seconds. Hooks inherit the Freehand process environment, not the filtered Bash tool environment. The authoritative session ID and working directory come from the event.
@@ -121,8 +121,8 @@ For example, with the sample policy and existing directories:
 
 ```bash
 # One permitted batch: literal log destinations, scoped cd, pipeline, background and wait
-(cd src && cat main.cc) | wc -l >build/lines & a=$!
-ctest --test-dir build -j 2 --output-on-failure >build/checks.log 2>&1 & b=$!
+(cd src && cat input.txt) | wc -l >build/lines & a=$!
+wc -l tests/expected.txt >build/checks.log 2>&1 & b=$!
 wait "$a"; wait "$b"
 
 # A separate invocation: denied before touch runs

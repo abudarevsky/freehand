@@ -1,13 +1,15 @@
 {
   "name": "freehand-skills",
-  "version": "0.2.0",
-  "description": "Installer for the Freehand delegate skill",
+  "version": "0.3.0",
+  "description": "Freehand skills: delegate and build-foundation",
   "private": true,
   "bin": {
     "freehand-skills": "bin/install.js"
   },
   "files": [
     "bin",
+    "skills/build-foundation/SKILL.md",
+    "skills/build-foundation/README.md",
     "skills/delegate/SKILL.md",
     "skills/delegate/README.md",
     "skills/delegate/install.py",

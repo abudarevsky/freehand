@@ -122,13 +122,16 @@ def discovery(p):
     root = p / '.freehand/skills'
     root.mkdir(parents=True)
     (root / 'delegate').symlink_to(D.parents[1])
+    (root / 'build-foundation').symlink_to(Path(__file__).resolve().parents[2] / 'build-foundation')
     def listing():
         return sp.check_output([FH, 'skills'], cwd=p, text=True, env=dict(os.environ, FREEHAND_HOME=str(home)))
-    skill = str(root / 'delegate/SKILL.md')
-    assert skill not in listing()
+    skills = [str(root / name / 'SKILL.md') for name in ('delegate', 'build-foundation')]
+    before = listing()
+    assert not any(skill in before for skill in skills)
     (home / 'config.json').write_text(json.dumps({'projects': {str(p): 'trusted'}}))
-    assert skill in listing()
-    sp.run([Path(skill).parent / 'scripts/delegate.sh', 'ask', '--help'], stdout=sp.DEVNULL, check=True)
+    after = listing()
+    assert all(skill in after for skill in skills), after
+    sp.run([root / 'delegate/scripts/delegate.sh', 'ask', '--help'], stdout=sp.DEVNULL, check=True)
 
 
 def hook_case(p, home, settings, env, replies, received, commands):
